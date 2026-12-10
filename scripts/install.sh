@@ -20,6 +20,9 @@ check_install() {
     new_dr=$(designated_requirement "$candidate") || return 1
     if [[ -z "$old_dr" || -z "$new_dr" || "$old_dr" != "$new_dr" ]] ||
        ! codesign --verify --strict -R "=$old_dr" "$candidate"; then
+      if [[ "$old_dr" == cdhash\ * && "$old_dr" != "$new_dr" ]]; then
+        echo "旧版签名身份绑定当前二进制的 cdhash。改用证书签名版本需要为新版授权一次。后续升级请沿用同一签名身份。" >&2
+      fi
       echo "升级已停止：新版签名身份与 $installed 不兼容，无法继承原授权。旧版和配置已保留。" >&2
       return 1
     fi

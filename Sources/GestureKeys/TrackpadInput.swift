@@ -87,10 +87,8 @@ struct TrackpadPreferences: Equatable {
         case .threeLeft, .threeRight, .threeUp, .threeDown: prefix = "TrackpadThreeFinger"
         default: prefix = "TrackpadFourFinger"
         }
-        if prefix == "TrackpadThreeFinger" {
-            guard let drag = trackpad["TrackpadThreeFingerDrag"] else { return .unknown }
-            if drag != 0 { return .occupied(L10n.text("三指拖移")) }
-        }
+        let drag = prefix == "TrackpadThreeFinger" ? trackpad["TrackpadThreeFingerDrag"] : 0
+        if let drag, drag != 0 { return .occupied(L10n.text("三指拖移")) }
         let axis: String, feature: String, enabled: Bool?
         switch gesture {
         case .threeLeft, .threeRight, .fourLeft, .fourRight:
@@ -102,7 +100,7 @@ struct TrackpadPreferences: Equatable {
         }
         guard let value = trackpad[prefix + axis + "SwipeGesture"] else { return .unknown }
         guard (0...2).contains(value) else { return .unknown }
-        if value == 0 || enabled == false { return .free }
+        if value == 0 || enabled == false { return drag == nil ? .unknown : .free }
         // The axis preference can be shared by both vertical directions. Without the per-direction
         // Dock flag we cannot tell which one is enabled.
         if axis == "Vert" && enabled == nil { return .unknown }

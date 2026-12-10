@@ -577,6 +577,25 @@ final class EventEngine: @unchecked Sendable {
         pad.performTrackpad(.swipe(.threeUp))
         try require(pad.verificationActions == [swipe.id, drawingRule.id], "Editor suspends trackpad actions")
 
+        for bundleID in ["net.imput.helium", "com.apple.Safari"] {
+            var browserRule = swipe
+            browserRule.bundleID = bundleID
+            let index = RuleIndex([browserRule])
+            var events: [(CGEvent, pid_t?)] = []
+            let browser = EventEngine(foregroundPID: { 17 }, postKey: { events.append(($0, $1)) })
+            browser.update(index, showTrail: false, frontmost: bundleID, suspended: false, pid: 17)
+            browser.performTrackpad(.swipe(.threeUp))
+            browser.actions.sync {}
+            try require(events.map { $0.0.type } == [.keyDown, .keyUp] && events.allSatisfy { event, pid in
+                pid == 17 && event.flags == .maskCommand && event.getIntegerValueField(.keyboardEventKeycode) == 13
+            }, "Three-finger swipe sends Command-W to \(bundleID)")
+            events.removeAll()
+            browser.update(index, showTrail: false, frontmost: "com.apple.finder", suspended: false, pid: 17)
+            browser.performTrackpad(.swipe(.threeUp))
+            browser.actions.sync {}
+            try require(events.isEmpty, "Browser-only swipe stays inactive in Finder")
+        }
+
         var selected = swipe
         selected.id = UUID()
         selected.requiresTextSelection = true
@@ -595,6 +614,11 @@ final class EventEngine: @unchecked Sendable {
                                         dock: ["showMissionControlGestureEnabled": true, "showAppExposeGestureEnabled": false])
         try require(prefs.use(of: .threeUp) == .occupied(L10n.text("调度中心")) && prefs.use(of: .threeDown) == .free
                     && prefs.use(of: .fourLeft) == .free && prefs.use(of: .threeRight) == .unknown, "Directional system gesture conflicts")
+        var partial = prefs.trackpad
+        partial.removeValue(forKey: "TrackpadThreeFingerDrag")
+        let missingDrag = TrackpadPreferences(trackpad: partial, dock: prefs.dock)
+        try require(missingDrag.use(of: .threeUp) == .occupied(L10n.text("调度中心")) &&
+                    missingDrag.use(of: .threeDown) == .unknown, "Known system conflict takes priority over missing drag setting")
         let hotkey = Rule(key: Shortcut(18, 0x40000), action: .pageBack)
         let h = engine([hotkey])
         h.press(Shortcut(18, 0x40000)); h.press(Shortcut(19, 0x40000))
