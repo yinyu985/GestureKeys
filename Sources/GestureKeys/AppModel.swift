@@ -7,11 +7,12 @@ import UniformTypeIdentifiers
 import ServiceManagement
 
 enum SettingsPage: CaseIterable {
-    case keyboard, mouse, general, about
+    case keyboard, mouse, trackpad, general, about
 
     var title: String {
         switch self {
         case .keyboard: return L10n.text("键盘")
+        case .trackpad: return L10n.text("触控板")
         case .mouse: return L10n.text("鼠标")
         case .general: return L10n.text("通用")
         case .about: return L10n.text("关于")
@@ -20,6 +21,7 @@ enum SettingsPage: CaseIterable {
     var icon: String {
         switch self {
         case .keyboard: return "keyboard"
+        case .trackpad: return "hand.draw"
         case .mouse: return "computermouse"
         case .general: return "gearshape"
         case .about: return "info.circle"
@@ -81,6 +83,15 @@ final class AppModel: ObservableObject {
     private var isShuttingDown = false
     private var sheetObservers: [NSObjectProtocol] = []
     private let engine = EventEngine()
+    private let pad = TrackpadInput()
+    @Published private(set) var padStatus = TrackpadInput.Status.idle
+    @Published private(set) var padPreferences = TrackpadPreferences.read()
+    @Published private(set) var padPreview = ""
+    private var previewRule: Rule?
+    private var sleeping = false
+    private var powerObservers: [NSObjectProtocol] = []
+    @Published private(set) var confirmedPadGestures = Set(UserDefaults.standard.stringArray(forKey: "ConfirmedTrackpadGestures") ?? [])
+
     private let hotKeys = GlobalHotKeys()
     private lazy var ruleIndex = RuleIndex(configuration.rules)
     private var hotKeysWereRunning = false
@@ -106,7 +117,7 @@ final class AppModel: ObservableObject {
     private var loggedMonitorDecision = ""
     let storageURL: URL
     var storage: ConfigStorage { ConfigStorage(storageURL) }
-    var isRulePage: Bool { page == .keyboard || page == .mouse }
+    var isRulePage: Bool { page == .keyboard || page == .mouse || page == .trackpad }
     var acceptsNewRule: Bool { isRulePage && editor == nil && prompt == nil }
 
     init() {
@@ -142,6 +153,18 @@ final class AppModel: ObservableObject {
             diagnostics.record("config.load_failed", diagnosticError(error))
             writable = false
             prompt = AppPrompt(title: L10n.text("无法读取配置"), detail: L10n.text("已保留原文件。可通过导入有效配置恢复。\n%1$@", "\(error.localizedDescription)"))
+        }
+        pad.onStroke = { [weak self] stroke in self?.handlePad(stroke) }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
+            powerObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.sleeping = name == NSWorkspace.willSleepNotification
+                    self.pad.stop()
+                    self.syncEngine()
+                }
+            })
         }
         engine.onStatus = { [weak self] running, error in
             guard let self else { return }
@@ -200,7 +223,8 @@ final class AppModel: ObservableObject {
         appLanguage = language
     }
     var visibleRules: [Rule] {
-        RuleResolver.libraryOrder(configuration.rules, keyboard: page == .keyboard)
+        if page == .trackpad { return configuration.rules.filter { $0.kind == .trackpad } }
+        return RuleResolver.libraryOrder(configuration.rules, keyboard: page == .keyboard)
     }
     func routingReason(pid: pid_t) -> String {
         if pid <= 0 { return "no_foreground" }
@@ -222,7 +246,11 @@ final class AppModel: ObservableObject {
         let context = ["app": foreground, "pid": String(pid), "routing": reason]
         if context != loggedContext { loggedContext = context; diagnostics.record("input.context", context) }
         let update = engine.update(ruleIndex, showTrail: configuration.showTrail, frontmost: foreground, suspended: suspended, pid: pid)
-        if update.contextChanged { trail.hide() }
+        if update.contextChanged { trail.hide(); pad.invalidate() }
+        pad.allowDrawing = previewRule.map { $0.padGesture == .drawing } ?? !update.rules.padShapes.isEmpty
+        let wantsPad = previewRule != nil || (running && ruleIndex.hasTrackpadRules)
+        if wantsPad && inputGranted && !sleeping && !isSmokeTest { pad.start() } else { pad.stop() }
+        if padStatus != pad.status { padStatus = pad.status }
         let registrationChanged = update.contextChanged || running != hotKeysWereRunning
         guard registrationChanged || (retryRejected && !lastRejectedHotKeys.isEmpty) else { return }
         let scope = running && !suspended ? update.rules : .empty
@@ -245,7 +273,67 @@ final class AppModel: ObservableObject {
         let permissions = ["accessibility": String(accessibility), "input_monitoring": String(input),
                            "event_posting": String(CGPreflightPostEventAccess()), "secure_input": String(IsSecureEventInputEnabled())]
         if permissions != loggedPermissions { loggedPermissions = permissions; diagnostics.record("input.permissions", permissions) }
+        if previewRule != nil || ruleIndex.hasTrackpadRules { refreshPadPreferences() }
         syncAutomaticMonitoring(retryRejected: true)
+    }
+    var padDeviceHint: String? {
+        if !inputGranted { return L10n.text("请在「通用」中授权输入监控。") }
+        switch padStatus {
+        case .noDevice: return L10n.text("未找到 MacBook 内建触控板。")
+        case .unsupported: return L10n.text("当前系统无法读取触控板。")
+        default: return nil
+        }
+    }
+    func padRuleStatus(_ rule: Rule) -> String? {
+        guard rule.enabled, let gesture = rule.padGesture else { return nil }
+        if let hint = padDeviceHint { return hint }
+        switch padPreferences.use(of: gesture) {
+        case .occupied(let feature): return L10n.text("系统正在使用此手势（%1$@）。这条规则已暂停。", feature)
+        case .unknown where !confirmedPadGestures.contains(gesture.rawValue): return L10n.text("无法读全系统设置。确认前只预览。")
+        default: return nil
+        }
+    }
+    func refreshPadPreferences() {
+        let next = TrackpadPreferences.read()
+        if next != padPreferences { padPreferences = next; pad.invalidate() }
+    }
+    func confirmPadGesture(_ gesture: TrackpadGesture, confirmed: Bool) {
+        if confirmed { confirmedPadGestures.insert(gesture.rawValue) }
+        else { confirmedPadGestures.remove(gesture.rawValue) }
+        UserDefaults.standard.set(Array(confirmedPadGestures), forKey: "ConfirmedTrackpadGestures")
+        pad.invalidate()
+    }
+    func previewPad(_ rule: Rule?) {
+        let previous = previewRule
+        previewRule = rule
+        if previous?.id != rule?.id || previous?.padGesture != rule?.padGesture || previous?.points != rule?.points {
+            padPreview = ""
+            pad.invalidate()
+        }
+        if rule != nil { refreshPadPreferences() }
+        syncEngine()
+    }
+    private func handlePad(_ stroke: TrackpadStroke) {
+        if let previewRule {
+            switch stroke {
+            case .swipe(let gesture): padPreview = gesture.title
+            case .drawing(let points):
+                let matched = Shape.recognize(points, rules: [previewRule])
+                if case .matched = matched { padPreview = previewRule.triggerDescription }
+                else { padPreview = L10n.text("轨迹未匹配") }
+            }
+            return
+        }
+        guard running, !sleeping else { return }
+        if case .swipe(let gesture) = stroke {
+            refreshPadPreferences()
+            switch padPreferences.use(of: gesture) {
+            case .occupied: return
+            case .unknown where !confirmedPadGestures.contains(gesture.rawValue): return
+            default: break
+            }
+        }
+        engine.performTrackpad(stroke)
     }
     private func refreshLoginItem() {
         guard !isSmokeTest else { return }
@@ -309,8 +397,9 @@ final class AppModel: ObservableObject {
     }
     func addRule() {
         guard acceptsNewRule, !filePanelOpen else { return }
-        let kind: TriggerKind = page == .mouse ? .gesture : .keyboard
-        let rule = Rule(name: "", kind: kind, button: 0, action: .unassigned)
+        let kind: TriggerKind = page == .trackpad ? .trackpad : page == .mouse ? .gesture : .keyboard
+        var rule = Rule(name: "", kind: kind, button: 0, action: .unassigned)
+        if kind == .trackpad { rule.padGesture = .threeUp }
         diagnostics.record("rule.add_opened", diagnosticRule(rule))
         editor = RuleDraft(rule: rule, isNew: true)
     }
@@ -472,6 +561,8 @@ final class AppModel: ObservableObject {
     }
     func shutdown() {
         guard !isShuttingDown else { return }; isShuttingDown = true
+        pad.stop()
+        powerObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         permissionTimer?.invalidate()
         sheetObservers.forEach(NotificationCenter.default.removeObserver)
         if let workspaceObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver) }

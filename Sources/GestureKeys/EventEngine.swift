@@ -11,12 +11,14 @@ enum MonitorIssue: String, Sendable {
 enum ActionFailure: Sendable {
     case missingApplication(String)
     case cannotOpen(String, String)
+    case dictationUnavailable
     case wouldRetriggerHotkey
 
     var message: String {
         switch self {
         case .missingApplication(let name): return L10n.text("找不到应用「%1$@」", name)
         case .cannotOpen(let name, let detail): return L10n.text("无法打开「%1$@」：%2$@", name, detail)
+        case .dictationUnavailable: return L10n.text("请在可编辑文本处启用系统听写，或将规则绑定到你的语音输入快捷键。")
         case .wouldRetriggerHotkey: return L10n.text("此系统快捷键也是触发键，请改用不同的组合键。")
         }
     }
@@ -68,12 +70,15 @@ final class EventEngine: @unchecked Sendable {
     private var verificationActions: [UUID]?
 
     private let foregroundPID: () -> pid_t?
+    private let hasSelection: (pid_t) -> Bool
     private let postKey: (CGEvent, pid_t?) -> Void
     init(foregroundPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+         hasSelection: @escaping (pid_t) -> Bool = EventEngine.hasTextSelection(in:),
          postKey: @escaping (CGEvent, pid_t?) -> Void = { event, pid in
              if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
          }, trailQueue: DispatchQueue = .main) {
         self.foregroundPID = foregroundPID
+        self.hasSelection = hasSelection
         self.postKey = postKey
         self.trailQueue = trailQueue
     }
@@ -115,6 +120,39 @@ final class EventEngine: @unchecked Sendable {
             diagnostics.record("input.no_rule", facts); return
         }
         execute(rule, trace: trace, target: target)
+    }
+    func performTrackpad(_ stroke: TrackpadStroke) {
+        let (rules, _, target, suspended, stopping) = snapshot()
+        guard !suspended, !stopping else { return }
+        let rule: Rule?
+        switch stroke {
+        case .swipe(let gesture):
+            let fallback = rules.padSwipes[gesture]
+            if let selected = rules.selectionSwipes[gesture] {
+                actions.async { [weak self] in
+                    guard let self, self.isCurrent(target), self.foregroundPID() == target.pid else { return }
+                    let matched = self.hasSelection(target.pid) ? selected : fallback
+                    if let matched { self.execute(matched, trace: UUID().uuidString, target: target) }
+                }
+                return
+            }
+            rule = fallback
+        case .drawing(let points):
+            guard case .matched(let id, _) = Shape.recognize(points, templates: rules.padShapes).match else { return }
+            rule = rules.padShapes.first { $0.rule.id == id }?.rule
+        }
+        if let rule { execute(rule, trace: UUID().uuidString, target: target) }
+    }
+    private static func hasTextSelection(in pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        var focus: CFTypeRef?, range: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focus) == .success,
+              let focus, CFGetTypeID(focus) == AXUIElementGetTypeID(),
+              AXUIElementCopyAttributeValue(focus as! AXUIElement, kAXSelectedTextRangeAttribute as CFString, &range) == .success,
+              let range, CFGetTypeID(range) == AXValueGetTypeID() else { return false }
+        var selected = CFRange()
+        return AXValueGetValue(range as! AXValue, .cfRange, &selected) && selected.length > 0
     }
     private func snapshot() -> (rules: ScopedRules, showTrail: Bool, target: Target, suspended: Bool, stopping: Bool) {
         lock.lock(); defer { lock.unlock() }
@@ -302,6 +340,17 @@ final class EventEngine: @unchecked Sendable {
             if rule.action == .block {
                 diagnostics.record("action.blocked_by_rule", facts)
                 DispatchQueue.main.async { [weak self] in self?.onAction?(rule) }; return
+            }
+            if rule.action == .dictation {
+                guard canExecute(confirmForeground: true) else { return }
+                let item = DictationMenu.item(in: target.pid)
+                guard canExecute(confirmForeground: true) else { return }
+                let success = item.map { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success } ?? false
+                diagnostics.record(success ? "action.dictation_started" : "action.dictation_unavailable", facts)
+                DispatchQueue.main.async {
+                    if success { self.onAction?(rule) } else { self.onActionError?(rule, .dictationUnavailable) }
+                }
+                return
             }
             let appPath = rule.action == .openApplication ? rule.appPath : rule.action.systemAppPath
             let destination = appPath.map { URL(fileURLWithPath: $0) } ?? rule.locationToOpen
@@ -515,6 +564,37 @@ final class EventEngine: @unchecked Sendable {
             if let time { event.timestamp = UInt64(time * 1_000_000_000) }
             return e.handle(nil, type, event) == nil
         }
+        var swipe = Rule(kind: .trackpad, action: .closeTab)
+        swipe.padGesture = .threeUp
+        var drawingRule = Rule(kind: .trackpad, points: Shape.preset(.v), shapeName: "V", action: .dictation)
+        drawingRule.padGesture = .drawing
+        let pad = engine([swipe, drawingRule])
+        pad.performTrackpad(.swipe(.threeUp))
+        pad.performTrackpad(.swipe(.fourUp))
+        pad.performTrackpad(.drawing(Shape.preset(.v)))
+        try require(pad.verificationActions == [swipe.id, drawingRule.id], "Trackpad swipe and V dispatch")
+        pad.update(RuleIndex([swipe]), showTrail: false, frontmost: "test.browser", suspended: true)
+        pad.performTrackpad(.swipe(.threeUp))
+        try require(pad.verificationActions == [swipe.id, drawingRule.id], "Editor suspends trackpad actions")
+
+        var selected = swipe
+        selected.id = UUID()
+        selected.requiresTextSelection = true
+        selected.action = .copy
+        var hasSelection = true
+        let conditional = EventEngine(foregroundPID: { 17 }, hasSelection: { _ in hasSelection })
+        conditional.update(RuleIndex([swipe, selected]), showTrail: false, frontmost: "test.editor", suspended: false, pid: 17)
+        conditional.verificationActions = []
+        conditional.performTrackpad(.swipe(.threeUp)); conditional.actions.sync {}
+        hasSelection = false
+        conditional.performTrackpad(.swipe(.threeUp)); conditional.actions.sync {}
+        try require(conditional.verificationActions == [selected.id, swipe.id], "Nonempty selection takes priority over plain swipe")
+
+        let prefs = TrackpadPreferences(trackpad: ["TrackpadThreeFingerDrag": 0, "TrackpadThreeFingerVertSwipeGesture": 2,
+                                                   "TrackpadFourFingerHorizSwipeGesture": 0],
+                                        dock: ["showMissionControlGestureEnabled": true, "showAppExposeGestureEnabled": false])
+        try require(prefs.use(of: .threeUp) == .occupied(L10n.text("调度中心")) && prefs.use(of: .threeDown) == .free
+                    && prefs.use(of: .fourLeft) == .free && prefs.use(of: .threeRight) == .unknown, "Directional system gesture conflicts")
         let hotkey = Rule(key: Shortcut(18, 0x40000), action: .pageBack)
         let h = engine([hotkey])
         h.press(Shortcut(18, 0x40000)); h.press(Shortcut(19, 0x40000))

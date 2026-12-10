@@ -24,6 +24,7 @@ struct CoreChecks {
     @MainActor static func main() throws {
         let suite = GestureCoreTests()
         let checks: [(String, () throws -> Void)] = [
+            ("trackpad swipes, armed drawing, cancellation and scoped bindings", suite.testTrackpad),
             ("modifier normalization", suite.testModifiersDropDeviceBits),
             ("left/right output sequences and legacy shortcuts", suite.testPhysicalOutput),
             ("safe keyboard triggers", suite.testPlainTypingCannotBeRegistered),
@@ -623,7 +624,8 @@ final class GestureCoreTests {
         // Control-Tab is the tab shortcut browsers document, so the fixed actions must send it.
         XCTAssertEqual(ActionKind.nextTab.standardShortcut, Shortcut(48, 0x40000))
         XCTAssertEqual(ActionKind.previousTab.standardShortcut, Shortcut(48, 0x60000))
-        for action in groups where ![.shortcut, .openApplication, .openLink, .openFileOrFolder].contains(action) {
+        // Dictation invokes the foreground Edit menu through Accessibility.
+        for action in groups where ![.shortcut, .openApplication, .openLink, .openFileOrFolder, .dictation].contains(action) {
             XCTAssertTrue(action.standardShortcut != nil || action.systemAppPath != nil)
         }
     }
@@ -704,5 +706,82 @@ final class GestureCoreTests {
         XCTAssertFalse(result.configuration.rules.isEmpty)
         XCTAssertTrue(result.configuration.rules.allSatisfy { $0.validationError == nil })
         XCTAssertEqual(try JSONDecoder().decode(Configuration.self, from: ConfigStorage.encode(result.configuration)), result.configuration)
+    }
+}
+
+extension GestureCoreTests {
+    func testTrackpad() {
+        func touches(_ n: Int, _ dx: Double = 0, _ dy: Double = 0) -> [TrackpadContact] {
+            (0..<n).map { TrackpadContact($0, 0.3 + Double($0) * 0.05 + dx, 0.45 + dy) }
+        }
+        for n in [1, 2, 3, 4, 5] {
+            for (dx, dy, three, four) in [(0.2, 0.0, TrackpadGesture.threeRight, TrackpadGesture.fourRight),
+                                            (-0.2, 0, .threeLeft, .fourLeft), (0, -0.2, .threeUp, .fourUp),
+                                            (0, 0.2, .threeDown, .fourDown)] {
+                var s = TrackpadSession()
+                for count in 1...n {
+                    XCTAssertNil(s.update(touches(count), time: Double(count) * 0.01, context: 1, allowDrawing: true))
+                }
+                XCTAssertNil(s.update(touches(n, dx, dy), time: 0.2, context: 1, allowDrawing: true))
+                if n > 1 { XCTAssertNil(s.update(touches(1, dx, dy), time: 0.25, context: 1, allowDrawing: true)) }
+                let end = s.update([], time: 0.3, context: 1, allowDrawing: true)
+                XCTAssertEqual(end, n == 3 ? .swipe(three) : n == 4 ? .swipe(four) : nil)
+                XCTAssertNil(s.update([], time: 0.4, context: 1, allowDrawing: true))
+            }
+        }
+        for (x,y,context,pressed) in [(0.02, 0.0, UInt64(1), false), (0.2, 0.2, 1, false),
+                                       (0.2, 0, 2, false), (0.2, 0, 1, true)] {
+            var s = TrackpadSession()
+            _ = s.update(touches(3), time: 1, context: 1, allowDrawing: false)
+            _ = s.update(touches(3,x,y), time: 1.2, context: context, allowDrawing: false, pressed: pressed)
+            XCTAssertNil(s.update([], time: 1.4, context: context, allowDrawing: false))
+        }
+        let template = Shape.preset(.v)
+        var drawing = Rule(name: "V", kind: .trackpad, points: template, shapeName: "V", action: .dictation)
+        drawing.padGesture = .drawing
+        for (top, dwell, allowed, recognized) in [(0.1, 0.5, true, true), (0.4, 0.5, true, false),
+                                                    (0.1, 0.02, true, false), (0.1, 0.5, false, false)] {
+            var s = TrackpadSession()
+            let path = [StrokePoint(0,0), StrokePoint(0.1,0.2), StrokePoint(0.2,0.4),
+                        StrokePoint(0.3,0.2), StrokePoint(0.4,0)]
+            _ = s.update([TrackpadContact(9,0.3,top)], time: 0, context: 0, allowDrawing: allowed)
+            for (i,p) in path.enumerated() {
+                _ = s.update([TrackpadContact(9,0.3+p.x,top+p.y)], time: dwell+Double(i)*0.01,
+                             context: 0, allowDrawing: allowed)
+            }
+            let result = s.update([], time: 1, context: 0, allowDrawing: allowed)
+            if recognized {
+                guard case .drawing(let points) = result, case .matched(let id, _) = Shape.recognize(points, rules: [drawing]),
+                      id == drawing.id else { XCTFail("Armed V must match") }
+            } else { XCTAssertNil(result) }
+        }
+        var circle = drawing
+        circle.points = Shape.preset(.circle)
+        circle.shapeName = ShapePreset.circle.rawValue
+        var loop = TrackpadSession()
+        _ = loop.update([TrackpadContact(1, 0.5, 0.1)], time: 0, context: 0, allowDrawing: true)
+        for index in 0...64 {
+            let angle = Double(index) * .pi / 32
+            let finger = TrackpadContact(1, 0.5 + sin(angle) * 0.15, 0.34 - cos(angle) * 0.24)
+            _ = loop.update([finger], time: 0.5 + Double(index) / 100, context: 0, allowDrawing: true, aspectRatio: 1.6)
+        }
+        guard case .drawing(let loopPoints) = loop.update([], time: 1.2, context: 0, allowDrawing: true),
+              case .matched = Shape.recognize(loopPoints, rules: [circle]) else { XCTFail("Physical circle on a wide trackpad") }
+        var plain = Rule(kind: .trackpad, action: .nextDesktop)
+        plain.padGesture = .threeRight
+        var selected = plain
+        selected.id = UUID(); selected.action = .paste; selected.requiresTextSelection = true
+        var local = plain
+        local.id = UUID(); local.bundleID = "test.editor"; local.action = .pressReturn
+        let rules = [plain, selected, local, drawing]
+        let index = RuleIndex(rules)
+        XCTAssertFalse(index.hasConflicts)
+        let scoped = index.scoped(to: "test.editor")
+        XCTAssertEqual(scoped.padSwipes[.threeRight], local)
+        XCTAssertEqual(scoped.selectionSwipes[.threeRight], selected)
+        XCTAssertEqual(scoped.padShapes.first?.rule, drawing)
+        XCTAssertEqual(scoped.mouseBindings(for: 1).count, 0)
+        XCTAssertTrue(RuleResolver.libraryOrder(rules, keyboard: false).isEmpty)
+        XCTAssertEqual(try? JSONDecoder().decode([Rule].self, from: JSONEncoder().encode(rules)), rules)
     }
 }

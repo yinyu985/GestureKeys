@@ -8,7 +8,9 @@ let package = Package(
     products: [.executable(name: "GestureKeys", targets: ["GestureKeys"])],
     targets: [
         .target(name: "GestureCore", resources: [.process("Localization")]),
-        .executableTarget(name: "GestureKeys", dependencies: ["GestureCore"]),
+        .target(name: "TrackpadBridge"),
+        .executableTarget(name: "GestureKeys", dependencies: ["GestureCore", "TrackpadBridge"]),
+        .executableTarget(name: "GestureTrackpadProbe", dependencies: ["GestureCore", "TrackpadBridge"]),
         .executableTarget(name: "GestureSeed", dependencies: ["GestureCore"]),
         .executableTarget(name: "GestureCoreChecks", dependencies: ["GestureCore"], path: "Tests/GestureCoreTests")
     ]

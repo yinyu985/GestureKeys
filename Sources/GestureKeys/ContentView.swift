@@ -198,6 +198,14 @@ struct RuleRow: View {
                     var edited = rule; edited.triggerKey = key
                     if let error = model.commit(edited, isNew: false) { model.prompt = AppPrompt(title: L10n.text("无法修改快捷键"), detail: error) }
                 }), onRecording: { model.recordingShortcut = $0 }).frame(width: 88, height: 24)
+            } else if rule.kind == .trackpad {
+                Button { model.edit(rule) } label: {
+                    HStack(spacing: 4) {
+                        if model.padRuleStatus(rule) != nil { Image(systemName: "exclamationmark.circle") }
+                        Text(rule.triggerDescription).lineLimit(1)
+                        if rule.isSelectionSwipe { Image(systemName: "text.cursor").accessibilityLabel(L10n.text("仅在选中文字时触发")) }
+                    }.font(.system(size: 11)).foregroundStyle(Ink.accentText)
+                }.buttonStyle(.plain).help(model.padRuleStatus(rule) ?? rule.triggerDescription)
             } else {
                 let button = Rule.buttonName(rule.mouseButton)
                 let detail = rule.kind == .gesture ? (TrailPresetOption(rule: rule)?.title ?? L10n.text("手绘轨迹")) : (rule.clickCount == 2 ? L10n.text("双击") : L10n.text("单击"))
@@ -365,7 +373,7 @@ struct GeneralPanel: View {
                 VStack(spacing: 5) {
                     permission(L10n.text("辅助功能"), detail: L10n.text("向应用发送快捷键"), granted: model.accessibilityGranted, action: model.requestAccessibility)
                     DividerLine()
-                    permission(L10n.text("输入监控"), detail: L10n.text("识别鼠标点击与手势"), granted: model.inputGranted, action: model.requestInput)
+                    permission(L10n.text("输入监控"), detail: L10n.text("识别鼠标和触控板手势"), granted: model.inputGranted, action: model.requestInput)
                 }
             }
             sectionTitle(L10n.text("配置"))

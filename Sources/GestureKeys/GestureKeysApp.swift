@@ -175,7 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let original = model.configuration
         let ownPID = ProcessInfo.processInfo.processIdentifier
         guard model.routingReason(pid: ownPID) == "none" else { fputs("SMOKE FAIL: own main window routing\n", stderr); exit(1) }
-        for page in [SettingsPage.keyboard, .mouse] {
+        for page in [SettingsPage.keyboard, .mouse, .trackpad] {
             model.page = page; model.addRule()
             guard let draft = model.editor, draft.isNew, draft.rule.enabled, draft.rule.name.isEmpty,
                   draft.rule.triggerKey == nil, draft.rule.outputKey == nil, draft.rule.action == .unassigned,
@@ -220,7 +220,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         print("PASS only the last recorder accepts a key; the following key changes neither row")
         model.configuration = original
         let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"] ?? "1"
-        if let gesture = model.configuration.rules.first(where: { mode.contains("space-editor") ? $0.action == .previousDesktop : $0.kind == .gesture }) {
+        if mode.contains("trackpad-editor") {
+            model.page = .trackpad
+            var drawing = Rule(name: "V", kind: .trackpad, points: Shape.preset(.v), shapeName: "V", action: .dictation)
+            drawing.padGesture = .drawing
+            model.editor = RuleDraft(rule: drawing, isNew: true)
+        } else if let gesture = model.configuration.rules.first(where: { mode.contains("space-editor") ? $0.action == .previousDesktop : $0.kind == .gesture }) {
             model.edit(gesture)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.checkCanvas(window, original: original) }
@@ -249,7 +254,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.configuration = original
         let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"] ?? "1"
         if mode.contains("gesture") { model.page = .mouse }
-        else { model.editor = nil }
+        else if !mode.contains("trackpad-editor") { model.editor = nil }
         if mode.contains("general") { model.page = .general }
         if mode.contains("about") { model.page = .about }
         if mode == "delete-prompt", let rule = model.configuration.rules.first { model.confirmDelete(rule) }

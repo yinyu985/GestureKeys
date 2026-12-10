@@ -244,7 +244,7 @@ struct RuleEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: rule.kind == .keyboard ? "keyboard" : "computermouse").foregroundStyle(Ink.accentText)
+                Image(systemName: rule.kind == .trackpad ? "hand.draw" : rule.kind == .keyboard ? "keyboard" : "computermouse").foregroundStyle(Ink.accentText)
                 Text(isNew ? L10n.text("添加规则") : L10n.text("编辑规则")).font(.system(size: 17, weight: .semibold))
                 Spacer()
             }.padding(.horizontal, 16).frame(height: 40)
@@ -262,6 +262,13 @@ struct RuleEditor: View {
                         EditorField(label: L10n.text("触发方式")) {
                             if rule.kind == .keyboard {
                                 ShortcutRecorder(shortcut: $rule.triggerKey).frame(width: controlWidth, height: 27)
+                            } else if rule.kind == .trackpad {
+                                ChoiceMenu(selection: Binding(get: { rule.padGesture ?? .threeUp }, set: { gesture in
+                                    rule.padGesture = gesture
+                                    if gesture == .drawing && rule.points.isEmpty {
+                                        rule.points = Shape.preset(.v); rule.shapeName = ShapePreset.v.rawValue
+                                    }
+                                }), options: TrackpadGesture.allCases, width: controlWidth) { $0.title }
                             } else {
                                 HStack(spacing: controlGap) {
                                     ChoiceMenu(selection: $rule.mouseButton, options: Array(1...7), width: halfWidth, title: Rule.buttonName)
@@ -271,6 +278,7 @@ struct RuleEditor: View {
                             }
                         }
                     }
+                    if rule.kind == .trackpad { padControls }
                     if showsTrack { track }
                     Surface(verticalInset: 5) {
                         EditorField(label: L10n.text("执行动作")) { ActionPages(selection: $rule.action, width: controlWidth) }
@@ -333,7 +341,12 @@ struct RuleEditor: View {
                         .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
-                    EditorInputReadout(style: model.configuration.trailStyle).frame(width: 216, height: 20)
+                    if rule.kind == .trackpad {
+                        Text(model.padPreview.isEmpty ? L10n.text("试做手势 · 仅预览") : L10n.text("识别到：%1$@", model.padPreview))
+                            .font(.system(size: 11)).foregroundStyle(Ink.secondary)
+                    } else {
+                        EditorInputReadout(style: model.configuration.trailStyle).frame(width: 216, height: 20)
+                    }
                     Spacer()
                     Button(L10n.text("取消")) { diagnostics.record("rule.editor_cancelled", diagnosticRule(rule)); dismiss() }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)
                     Button(L10n.text("保存"), action: save).buttonStyle(QuietButton(prominent: true)).keyboardShortcut(.defaultAction)
@@ -341,13 +354,51 @@ struct RuleEditor: View {
             }.padding(.horizontal, 16).padding(.vertical, 9)
         }.frame(width: 478, height: editorHeight)
             .background(Ink.base).foregroundStyle(Ink.primary).tint(Ink.accent)
-            .onChange(of: rule) { _ in issue = nil }
+            .onAppear { if rule.kind == .trackpad { model.previewPad(rule) } }
+            .onDisappear { if rule.kind == .trackpad { model.previewPad(nil) } }
+            .onChange(of: rule) { updated in
+                issue = nil
+                if updated.kind == .trackpad { model.previewPad(updated) }
+            }
     }
     private var editorHeight: CGFloat {
         let extended = [.shortcut, .openApplication, .openLink, .openFileOrFolder].contains(rule.action)
-        return 268 + (showsTrack ? 218 : 0) + (extended ? 35 : 0) + (issue != nil || hint != nil ? 48 : 0)
+        let padHeight: CGFloat = rule.kind == .trackpad ? (rule.padGesture == .drawing ? 42 : 112) : 0
+        return 268 + padHeight + (showsTrack ? 218 : 0) + (extended ? 35 : 0) + (issue != nil || hint != nil ? 48 : 0)
     }
-    private var showsTrack: Bool { rule.kind == .gesture && rule.mouseButton > 0 }
+    private var showsTrack: Bool { (rule.kind == .gesture && rule.mouseButton > 0) || (rule.kind == .trackpad && rule.padGesture == .drawing) }
+    @ViewBuilder private var padControls: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let deviceHint = model.padDeviceHint { Text(deviceHint) }
+            if let gesture = rule.padGesture {
+                if gesture == .drawing {
+                    Text(L10n.text("单指在触控板顶部停留半秒，再画出轨迹并抬指。"))
+                } else {
+                    Toggle(L10n.text("仅在选中文字时触发"), isOn: Binding(
+                        get: { rule.isSelectionSwipe }, set: { rule.requiresTextSelection = $0 ? true : nil }))
+                    switch model.padPreferences.use(of: gesture) {
+                    case .occupied(let feature):
+                        Text(L10n.text("系统正在使用此手势（%1$@）。这条规则已暂停。", feature))
+                    case .unknown:
+                        Toggle(L10n.text("已在本机确认此手势未被系统使用"), isOn: Binding(
+                            get: { model.confirmedPadGestures.contains(gesture.rawValue) },
+                            set: { model.confirmPadGesture(gesture, confirmed: $0) }))
+                        if !model.confirmedPadGestures.contains(gesture.rawValue) {
+                            Text(L10n.text("无法读全系统设置。确认前只预览。"))
+                        }
+                    case .free:
+                        Text(L10n.text("请试做一次，确认系统没有同时响应。"))
+                    }
+                    Button(L10n.text("打开触控板设置")) {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.Trackpad-Settings.extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }.buttonStyle(.link)
+                }
+            }
+        }.font(.system(size: 11)).foregroundStyle(Ink.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
     private var mouseMode: Binding<MouseMode> {
         Binding(get: {
             rule.kind == .gesture ? .gesture : rule.clickCount == 2 ? .doubleClick : .singleClick
@@ -359,6 +410,7 @@ struct RuleEditor: View {
         })
     }
     private var hint: String? {
+        if rule.action == .dictation { return L10n.text("在可编辑文本处调用 App 的「编辑 → 开始听写」。第三方语音工具可选「发送快捷键」。") }
         if rule.action.switchesSpace, let key = rule.action.standardShortcut {
             return L10n.text("默认使用 %1$@。如果你在「系统设置 → 键盘 → 键盘快捷键 → 调度中心」改过键位，请选「发送快捷键」，录入你实际设置的组合键。", key.display)
         }

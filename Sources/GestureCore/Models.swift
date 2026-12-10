@@ -35,16 +35,16 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
 }
 
 public enum TriggerKind: String, Codable, CaseIterable, Sendable {
-    case keyboard, gesture, click
+    case keyboard, gesture, click, trackpad
     public var title: String {
-        switch self { case .keyboard: return L10n.text("键盘快捷键"); case .gesture: return L10n.text("鼠标手势"); case .click: return L10n.text("鼠标点击") }
+        switch self { case .keyboard: return L10n.text("键盘快捷键"); case .gesture: return L10n.text("鼠标手势"); case .trackpad: return L10n.text("触控板"); case .click: return L10n.text("鼠标点击") }
     }
 }
 
 public enum ActionKind: String, Codable, CaseIterable, Sendable {
     case unassigned, shortcut, pageBack, pageForward, pageTop, pageBottom, missionControl, nextDesktop, previousDesktop, openApplication, block
     case reloadPage, newTab, closeTab, reopenTab, nextTab, previousTab, find
-    case cut, copy, paste, selectAll, undo, redo, save
+    case cut, copy, paste, selectAll, undo, redo, save, pressReturn, dictation
     case hideApp, minimizeWindow, quitApp, fullScreen, showDesktop, appWindows, openFinder, screenshot
     case openLink, openFileOrFolder
 
@@ -52,7 +52,7 @@ public enum ActionKind: String, Codable, CaseIterable, Sendable {
         [
             (L10n.text("自定义"), [.shortcut, .openApplication, .openLink, .openFileOrFolder]),
             (L10n.text("网页与标签页"), [.pageBack, .pageForward, .pageTop, .pageBottom, .reloadPage, .newTab, .closeTab, .reopenTab, .nextTab, .previousTab, .find]),
-            (L10n.text("编辑"), [.cut, .copy, .paste, .selectAll, .undo, .redo, .save]),
+            (L10n.text("编辑"), [.cut, .copy, .paste, .selectAll, .undo, .redo, .save, .pressReturn, .dictation]),
             (L10n.text("窗口与系统"), [.hideApp, .minimizeWindow, .quitApp, .fullScreen, .missionControl, .showDesktop, .nextDesktop, .previousDesktop, .openFinder])
         ]
     }
@@ -89,6 +89,8 @@ public enum ActionKind: String, Codable, CaseIterable, Sendable {
         case .nextTab: return L10n.text("下一个标签页")
         case .previousTab: return L10n.text("上一个标签页")
         case .find: return L10n.text("查找")
+        case .pressReturn: return L10n.text("回车")
+        case .dictation: return L10n.text("开始听写")
         case .cut: return L10n.text("剪切")
         case .copy: return L10n.text("复制")
         case .paste: return L10n.text("粘贴")
@@ -122,6 +124,7 @@ public enum ActionKind: String, Codable, CaseIterable, Sendable {
         case .nextTab: return Shortcut(48, 0x40000)
         case .previousTab: return Shortcut(48, 0x60000)
         case .find: return Shortcut(3, 0x100000)
+        case .pressReturn: return Shortcut(36)
         case .cut: return Shortcut(7, 0x100000)
         case .copy: return Shortcut(8, 0x100000)
         case .paste: return Shortcut(9, 0x100000)
@@ -146,6 +149,10 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var enabled: Bool
     public var kind: TriggerKind
+    public var requiresTextSelection: Bool?
+    public var isSelectionSwipe: Bool { kind == .trackpad && padGesture != .drawing && requiresTextSelection == true }
+    public var padGesture: TrackpadGesture?
+    public var usesShape: Bool { kind == .gesture || (kind == .trackpad && padGesture == .drawing) }
     public var triggerKey: Shortcut?
     public var mouseButton: Int // CGEvent numbering: right=1, middle=2, side4=3, side5=4.
     public var points: [StrokePoint]
@@ -178,6 +185,9 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
     public var triggerDescription: String {
         switch kind {
         case .keyboard: return triggerKey?.display ?? L10n.text("未录入")
+        case .trackpad:
+            if padGesture == .drawing { return "\(TrackpadGesture.drawing.title) · \(shapeName.isEmpty ? L10n.text("手绘轨迹") : shapeName)" }
+            return padGesture?.title ?? L10n.text("未录入")
         case .click: return "\(Self.buttonName(mouseButton)) · \(clickCount == 2 ? L10n.text("双击") : L10n.text("单击"))"
         case .gesture: return "\(Self.buttonName(mouseButton)) · \(ShapePreset(rawValue: shapeName)?.title ?? L10n.text("手绘轨迹"))"
         }
@@ -191,6 +201,8 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
     /// Drafts can keep fields while switching actions. Committed/exported rules keep only the active target.
     public var withoutUnusedActionFields: Self {
         var saved = self
+        if !isSelectionSwipe { saved.requiresTextSelection = nil }
+        if kind == .trackpad && padGesture != .drawing { saved.points = []; saved.shapeName = "" }
         if action != .shortcut { saved.outputKey = nil }
         if action != .openApplication { saved.appPath = "" }
         if action != .openLink { saved.linkAddress = nil }
@@ -233,8 +245,9 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
         if needsReview { return L10n.text("此规则来自旧版不支持的导入格式。") }
         if kind == .keyboard && triggerKey == nil { return L10n.text("请录入触发快捷键。") }
         if kind == .keyboard && triggerKey?.isSafeTrigger != true { return L10n.text("请使用修饰键组合或功能键。") }
-        if kind != .keyboard && !(1...7).contains(mouseButton) { return L10n.text("请选择右键、中键或侧键。") }
-        if kind == .gesture && !gestureIsValid() { return L10n.text("请绘制轨迹。") }
+        if kind == .trackpad && padGesture == nil { return L10n.text("请选择触控板手势。") }
+        if (kind == .click || kind == .gesture) && !(1...7).contains(mouseButton) { return L10n.text("请选择右键、中键或侧键。") }
+        if usesShape && !gestureIsValid() { return L10n.text("请绘制轨迹。") }
         if kind == .click && !(1...2).contains(clickCount) { return L10n.text("请选择单击或双击。") }
         if action == .unassigned { return L10n.text("请选择执行动作。") }
         if action == .shortcut && outputKey == nil { return L10n.text("请录入要发送的快捷键。") }
@@ -396,7 +409,7 @@ public enum ConfigError: LocalizedError {
 public enum RuleResolver {
     /// Sort the library without changing the stored order or the order used for recognition.
     public static func libraryOrder(_ rules: [Rule], keyboard: Bool) -> [Rule] {
-        rules.enumerated().filter { ($0.element.kind == .keyboard) == keyboard }.sorted { a, b in
+        rules.enumerated().filter { $0.element.kind != .trackpad && ($0.element.kind == .keyboard) == keyboard }.sorted { a, b in
             if keyboard {
                 let aKey = a.element.triggerKey, bKey = b.element.triggerKey
                 let aModifiers = aKey?.modifiers ?? .max, bModifiers = bKey?.modifiers ?? .max
@@ -424,8 +437,11 @@ public enum RuleResolver {
         switch a.kind {
         case .keyboard: return a.triggerKey == b.triggerKey
         case .click: return a.mouseButton == b.mouseButton && a.clickCount == b.clickCount
-        case .gesture:
-            guard a.mouseButton == b.mouseButton else { return false }
+        case .trackpad, .gesture:
+            if a.kind == .trackpad {
+                guard a.padGesture == b.padGesture else { return false }
+                if a.padGesture != .drawing { return a.isSelectionSwipe == b.isSelectionSwipe }
+            } else if a.mouseButton != b.mouseButton { return false }
             if a.points == b.points { return true }
             guard a.shapeName == b.shapeName, let preset = ShapePreset(rawValue: a.shapeName) else { return false }
             if preset == .circle {

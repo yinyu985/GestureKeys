@@ -64,14 +64,14 @@ with open(sys.argv[1], 'wb') as f:
         'CFBundleName': 'GestureKeys',
         'CFBundleDisplayName': 'GestureKeys',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.7.9',
-        'CFBundleVersion': '32',
+        'CFBundleShortVersionString': '0.8.0',
+        'CFBundleVersion': '33',
         'CFBundleDevelopmentRegion': 'zh-Hans',
         'CFBundleIconFile': 'GestureKeys-B2.icns',
         'LSMinimumSystemVersion': '13.0',
         'NSHighResolutionCapable': True,
         'NSHumanReadableCopyright': 'GestureKeys',
-        'NSInputMonitoringUsageDescription': '识别你配置的鼠标点击和手势。',
+        'NSInputMonitoringUsageDescription': '识别你配置的鼠标和触控板手势。',
     }, f)
 PY
 if [[ $# -gt 0 ]]; then
@@ -108,6 +108,12 @@ if [[ "$mode" != release && -n "$signing_pem" ]]; then
   "$signer" sign -C /dev/null --pem-file "$signing_pem" --timestamp-url none "$APP"
   fingerprint=$(/usr/bin/openssl x509 -in "$signing_pem" -outform der | shasum -a 1 | awk '{print $1}')
   requirement="identifier \"local.yy.GestureKeys\" and certificate root = H\"$fingerprint\""
+  # Public certificate fingerprint of the self-signed distribution channel, verified against 0.7.9.
+  # Checking only the supplied PEM would silently accept a different key for a new release.
+  if [[ "$mode" == self-signed && "$fingerprint" != "7126b5adb885fc574d857b0045f184cc04b0db53" ]]; then
+    echo 'Release stopped: this certificate does not match the previously distributed self-signed GestureKeys.' >&2
+    exit 1
+  fi
   actual=$(designated_requirement "$APP")
   [[ "$actual" == "$requirement" ]] || { echo 'Self-signed app lacks the expected certificate-based identity.' >&2; exit 1; }
   codesign --verify --strict -R "=$requirement" "$APP"
@@ -121,7 +127,10 @@ fi
 if [[ "$mode" != local ]]; then
   version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
   archive="GestureKeys-$version-arm64$suffix.zip"
-  ditto -c -k --keepParent "$APP" "$staging/$archive"
+  mkdir "$staging/payload"
+  ditto "$APP" "$staging/payload/GestureKeys.app"
+  install -m 755 scripts/install.sh "$staging/payload/Install-GestureKeys.command"
+  ditto -c -k "$staging/payload" "$staging/$archive"
   mv "$staging/$archive" "$PWD/dist/$archive"
   echo "Release: $PWD/dist/$archive"
   exit 0
@@ -134,44 +143,5 @@ codesign --verify --strict "$APP"
 echo "Built: $APP"
 # An empty GESTUREKEYS_INSTALL_DIR skips installation.
 if [[ -n "$INSTALL_DIR" && -w "$INSTALL_DIR" ]]; then
-  installed="$INSTALL_DIR/GestureKeys.app"
-  if [[ -e "$installed" ]]; then
-    current_requirement=$(designated_requirement "$installed")
-    if [[ -n "$current_requirement" && "$current_requirement" != "$(designated_requirement "$APP")" ]]; then
-      echo "Installation skipped: the new build does not match the signing identity at $installed. Set GESTUREKEYS_SIGN_PEM to its signing identity." >&2
-      exit 1
-    fi
-  fi
-  staging=$(mktemp -d "$INSTALL_DIR/.gesturekeys-install.XXXXXX")
-  cleanup_install() {
-    if [[ -e "$staging/previous.app" && ! -e "$installed" ]]; then
-      mv "$staging/previous.app" "$installed" || return
-    fi
-    rm -rf "$staging"
-  }
-  trap cleanup_install EXIT
-  ditto "$APP" "$staging/GestureKeys.app"
-  codesign --verify --strict "$staging/GestureKeys.app"
-  GESTUREKEYS_INSTALLED_APP="$installed" swift -e '
-    import AppKit
-    let path = ProcessInfo.processInfo.environment["GESTUREKEYS_INSTALLED_APP"]!
-    let installed = URL(fileURLWithPath: path).resolvingSymlinksInPath()
-    let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "local.yy.GestureKeys")
-        .filter { $0.bundleURL?.resolvingSymlinksInPath().path == installed.path }
-    apps.forEach { _ = $0.terminate() }
-    let deadline = Date().addingTimeInterval(5)
-    while apps.contains(where: { !$0.isTerminated }) && Date() < deadline {
-        RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-    }
-    if apps.contains(where: { !$0.isTerminated }) {
-        fputs("Close the installed GestureKeys before replacing it.\n", stderr)
-        exit(1)
-    }
-  '
-  # Replace, never merge: an old file left behind invalidates the code signature.
-  if [[ -e "$installed" ]]; then mv "$installed" "$staging/previous.app"; fi
-  mv "$staging/GestureKeys.app" "$installed"
-  touch "$installed"
-  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed"
-  echo "Installed: $installed"
+  scripts/install.sh "$APP" "$INSTALL_DIR"
 fi
