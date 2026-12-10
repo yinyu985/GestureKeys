@@ -282,9 +282,15 @@ struct StrokeCanvas: NSViewRepresentable {
     var points: [StrokePoint]
     var preset: ShapePreset?
     var style = TrailStyle()
+    var trackpadInput: TrackpadInput?
     var onRecord: ([StrokePoint]) -> Void
     func makeNSView(context: Context) -> StrokeCanvasView { StrokeCanvasView() }
     func updateNSView(_ view: StrokeCanvasView, context: Context) {
+        view.trackpadInput = trackpadInput
+        if let trackpadInput {
+            trackpadInput.editorCanvas = view
+            view.setAccessibilityLabel(L10n.text("触控板画板。并拢双指轻触绘制，抬指录入。"))
+        }
         view.savedPoints = points; view.preset = preset; view.style = style; view.onRecord = onRecord; view.needsDisplay = true
     }
 }
@@ -304,11 +310,86 @@ final class StrokeCanvasView: NSView {
         setAccessibilityHelp(L10n.text("实心点是起点，箭头是终点。"))
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    private var trackpadInk: [StrokePoint] = []
+    weak var trackpadInput: TrackpadInput?
+    private var scrollMonitor: Any?
+    private var ownsScroll = false
+    private var lastScrollTime: TimeInterval?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) }
+        scrollMonitor = nil
+        lastScrollTime = nil
+        guard window != nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            self?.consumesEditorScroll(event) == true ? nil : event
+        }
+    }
+    deinit { if let scrollMonitor { NSEvent.removeMonitor(scrollMonitor) } }
+
+    /// The editor can record with the global event tap paused. Consume the entire
+    /// AppKit scroll sequence before its enclosing scroll view can handle it.
+    private func consumesEditorScroll(_ event: NSEvent) -> Bool {
+        guard let input = trackpadInput, input.editorCanvas === self, let window, event.window === window,
+              event.hasPreciseScrollingDeltas || !event.phase.isEmpty || !event.momentumPhase.isEmpty else { return false }
+        let now = ProcessInfo.processInfo.systemUptime
+        if input.isRecording(on: self) {
+            ownsScroll = true
+        } else if lastScrollTime == nil || event.phase.contains(.began) || event.phase.contains(.mayBegin) ||
+                    (event.momentumPhase.isEmpty && now - (lastScrollTime ?? 0) > 0.20) {
+            ownsScroll = containsCanvasPoint(event.locationInWindow)
+        }
+        lastScrollTime = now
+        return ownsScroll
+    }
+
+    func noteScrollOrigin(onCanvas: Bool) {
+        ownsScroll = onCanvas
+        lastScrollTime = ProcessInfo.processInfo.systemUptime
+    }
+
+    func canStartTrackpadDrawing(at screenPoint: NSPoint) -> Bool {
+        guard savedPoints.isEmpty, livePoints == nil, let window else { return false }
+        return containsCanvasPoint(window.convertPoint(fromScreen: screenPoint))
+    }
+    private func containsCanvasPoint(_ location: NSPoint) -> Bool {
+        guard let window, window.isKeyWindow, NSApp.isActive, !isHiddenOrHasHiddenAncestor, let content = window.contentView else { return false }
+        return visibleRect.contains(convert(location, from: nil))
+            && content.hitTest(content.superview?.convert(location, from: nil) ?? location) === self
+    }
+    private func canvasPoints(_ points: [StrokePoint], aspectRatio: Double) -> [StrokePoint] {
+        let scale = min(bounds.height / 100, bounds.width / (100 * aspectRatio))
+        let left = bounds.midX - 50 * aspectRatio * scale
+        let top = bounds.midY - 50 * scale
+        return points.map { StrokePoint(left + $0.x * scale, top + $0.y * scale) }
+    }
+    func showTrackpadDrawing(_ points: [StrokePoint], aspectRatio: Double) {
+        if points.isEmpty { clearTrackpadInk(); return }
+        trackpadInk = canvasPoints(points, aspectRatio: aspectRatio)
+        needsDisplay = true
+    }
+    func clearTrackpadInk() {
+        guard !trackpadInk.isEmpty else { return }
+        trackpadInk = []
+        needsDisplay = true
+    }
+    func finishTrackpadDrawing(_ points: [StrokePoint], aspectRatio: Double) {
+        clearTrackpadInk()
+        savedPoints = canvasPoints(points, aspectRatio: aspectRatio)
+        preset = nil
+        onRecord?(savedPoints)
+        needsDisplay = true
+    }
     private func point(_ event: NSEvent) -> StrokePoint {
         let p = convert(event.locationInWindow, from: nil)
         return StrokePoint(Double(p.x), Double(p.y))
     }
-    override func mouseDown(with event: NSEvent) { livePoints = [point(event)]; needsDisplay = true }
+    override func mouseDown(with event: NSEvent) {
+        if let trackpadInput, !savedPoints.isEmpty || trackpadInput.hasActiveTouch { return }
+        livePoints = [point(event)]
+        needsDisplay = true
+    }
     override func rightMouseDown(with event: NSEvent) { mouseDown(with: event) }
     override func mouseDragged(with event: NSEvent) {
         if (livePoints?.count ?? 0) < 2048 { livePoints?.append(point(event)) }; needsDisplay = true
@@ -326,6 +407,7 @@ final class StrokeCanvasView: NSView {
     override func otherMouseUp(with event: NSEvent) { mouseUp(with: event) }
     var displayedPoints: [StrokePoint] {
         if let livePoints { return livePoints }
+        if !trackpadInk.isEmpty { return trackpadInk }
         guard let preset, let first = savedPoints.first else { return savedPoints }
         var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
         for point in savedPoints.dropFirst() {
@@ -349,7 +431,7 @@ final class StrokeCanvasView: NSView {
             }
         }
         NSColor.separatorColor.withAlphaComponent(0.38).setFill(); dots.fill()
-        let arrowLength = livePoints == nil ? max(9, style.width * 1.2 + 3) : nil
+        let arrowLength = livePoints == nil && trackpadInk.isEmpty ? max(9, style.width * 1.2 + 3) : nil
         guard let preview = StrokePreview(displayedPoints, arrowLength: arrowLength),
               let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()

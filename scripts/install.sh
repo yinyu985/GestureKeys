@@ -3,11 +3,15 @@
 set -euo pipefail
 check_only=false
 if [[ ${1:-} == --check ]]; then check_only=true; shift; fi
-[[ $# -le 2 ]] || { echo 'Usage: install.sh [--check] [new.app [installation directory]]' >&2; exit 2; }
+migrate_legacy=false
+if [[ ${1:-} == --migrate-legacy ]]; then migrate_legacy=true; shift; fi
+[[ $# -le 2 ]] || { echo 'Usage: install.sh [--check] [--migrate-legacy] [new.app [installation directory]]' >&2; exit 2; }
 incoming=${1:-"$(dirname "$0")/GestureKeys.app"}
 target_dir=${2:-/Applications}
 installed="$target_dir/GestureKeys.app"
 app_id='identifier "local.yy.GestureKeys"'
+legacy_dr='cdhash H"139f96ad9fe95530abe0ab16fd260c2726a2c500"'
+channel_dr="$app_id and certificate root = H\"7126b5adb885fc574d857b0045f184cc04b0db53\""
 designated_requirement() {
   codesign -d -r- "$1" 2>&1 | sed -nE 's/^(# )?designated => (.+)$/\2/p'
 }
@@ -18,6 +22,12 @@ check_install() {
     codesign --verify --strict -R "=$app_id" "$installed" || return 1
     old_dr=$(designated_requirement "$installed") || return 1
     new_dr=$(designated_requirement "$candidate") || return 1
+    if "$migrate_legacy"; then
+      [[ "$old_dr" == "$legacy_dr" && "$new_dr" == "$channel_dr" ]] || { echo "Legacy migration identity mismatch." >&2; return 1; }
+      codesign --verify --strict -R "=$legacy_dr" "$installed" || return 1
+      codesign --verify --strict -R "=$channel_dr" "$candidate" || return 1
+      return 0
+    fi
     if [[ -z "$old_dr" || -z "$new_dr" || "$old_dr" != "$new_dr" ]] ||
        ! codesign --verify --strict -R "=$old_dr" "$candidate"; then
       if [[ "$old_dr" == cdhash\ * && "$old_dr" != "$new_dr" ]]; then
@@ -26,6 +36,9 @@ check_install() {
       echo "升级已停止：新版签名身份与 $installed 不兼容，无法继承原授权。旧版和配置已保留。" >&2
       return 1
     fi
+  elif "$migrate_legacy"; then
+    echo "Missing legacy installation: $installed" >&2
+    return 1
   fi
 }
 check_install "$incoming"
@@ -58,6 +71,15 @@ function run(argv) {
   }
 }
 JXA
+  if "$migrate_legacy"; then
+    support="$HOME/Library/Application Support/GestureKeys"
+    mkdir -p "$support/upgrade-backups"
+    backup=$(mktemp -d "$support/upgrade-backups/legacy-0.7.9.XXXXXXXX")
+    ditto -c -k --keepParent "$installed" "$backup/GestureKeys.app.zip"
+    unzip -tq "$backup/GestureKeys.app.zip" >/dev/null
+    if [[ -f "$support/config.json" ]]; then cp -p "$support/config.json" "$backup/config.json"; fi
+    echo "Legacy backup: $backup"
+  fi
   mv "$installed" "$staging/previous.app"
 fi
 mv "$staging/GestureKeys.app" "$installed"

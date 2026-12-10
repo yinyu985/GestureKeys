@@ -7,3 +7,4 @@ typedef void (^GKFrameHandler)(const GKContact *contacts, int count, double time
 typedef enum { GKReady, GKNoDevice, GKUnsupported } GKTrackpadStatus;
 GKTrackpadStatus GKStartTrackpad(GKFrameHandler handler);
 void GKStopTrackpad(void);
+int GKTrackpadZoomEnabled(void);

@@ -22,11 +22,12 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
             let main = keys.contains(keyCode) ? [] : [Shortcut(keyCode).display]
             return (names + main).joined(separator: " + ")
         }
-        var s = ""
+        var parts: [String] = []
         for (bit, symbol) in [(UInt64(0x40000), "⌃"), (0x80000, "⌥"), (0x20000, "⇧"), (0x100000, "⌘")] {
-            if modifiers & bit != 0 { s += symbol }
+            if modifiers & bit != 0 { parts.append(symbol) }
         }
-        return s + (KeyboardLayoutLabels.label(for: keyCode) ?? Self.fallbackKeyNames[keyCode] ?? "Key \(keyCode)")
+        parts.append(KeyboardLayoutLabels.label(for: keyCode) ?? Self.fallbackKeyNames[keyCode] ?? "Key \(keyCode)")
+        return parts.joined(separator: " + ")
     }
     private static let fallbackKeyNames: [UInt16: String] = [0:"A",1:"S",2:"D",3:"F",4:"H",5:"G",6:"Z",7:"X",8:"C",9:"V",11:"B",12:"Q",13:"W",14:"E",15:"R",16:"Y",17:"T",18:"1",19:"2",20:"3",21:"4",22:"6",23:"5",24:"=",25:"9",26:"7",27:"−",28:"8",29:"0",30:"]",31:"O",32:"U",33:"[",34:"I",35:"P",36:"↩",37:"L",38:"J",39:"'",40:"K",41:";",42:"\\",43:",",44:"/",45:"N",46:"M",47:".",48:"Tab",49:"Space",50:"`",51:"⌫",53:"Esc",96:"F5",97:"F6",98:"F7",99:"F3",100:"F8",101:"F9",103:"F11",109:"F10",111:"F12",115:"Home",116:"Page Up",117:"⌦",118:"F4",119:"End",120:"F2",121:"Page Down",122:"F1",123:"←",124:"→",125:"↓",126:"↑"]
     public var isSafeTrigger: Bool {
@@ -173,7 +174,7 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
         set { storedClickCount = newValue }
     }
 
-    public init(name: String = L10n.text("新规则"), kind: TriggerKind = .keyboard,
+    public init(name: String = "", kind: TriggerKind = .keyboard,
                 key: Shortcut? = nil, button: Int = 1,
                 points: [StrokePoint] = [], shapeName: String = "",
                 action: ActionKind = .shortcut, output: Shortcut? = nil,
@@ -196,7 +197,8 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
         // Keep user-defined names; only relabel the old names of these two built-in actions.
         if action == .nextDesktop && ["下一个桌面", "Next Desktop"].contains(name) { return action.title }
         if action == .previousDesktop && ["上一个桌面", "Previous Desktop"].contains(name) { return action.title }
-        return name
+        let remark = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return remark.isEmpty ? actionDescription : remark
     }
     /// Drafts can keep fields while switching actions. Committed/exported rules keep only the active target.
     public var withoutUnusedActionFields: Self {
@@ -227,12 +229,16 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
         default: return nil
         }
     }
-    public var actionDescription: String {
-        if action == .shortcut { return outputKey?.display ?? L10n.text("未录入") }
+    public var actionTarget: String? {
+        if action == .shortcut { return outputKey?.display }
         if action == .openApplication, !appPath.isEmpty { return URL(fileURLWithPath: appPath).deletingPathExtension().lastPathComponent }
         if action == .openLink, let host = locationToOpen?.host { return host }
         if action == .openFileOrFolder, let url = locationToOpen { return url.lastPathComponent }
-        return action.title
+        return nil
+    }
+    public var actionDescription: String {
+        guard let target = actionTarget, !target.isEmpty else { return action.title }
+        return "\(action.title) | \(target)"
     }
     public static func buttonName(_ n: Int) -> String {
         switch n { case 0: return L10n.text("选择按键"); case 1: return L10n.text("右键"); case 2: return L10n.text("中键"); default: return L10n.text("第 %1$@ 键", "\(n + 1)") }
@@ -241,7 +247,6 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
         validationError(gestureIsValid: Shape.normalize(points) != nil)
     }
     func validationError(gestureIsValid: @autoclosure () -> Bool) -> String? {
-        if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return L10n.text("请填写规则名称。") }
         if needsReview { return L10n.text("此规则来自旧版不支持的导入格式。") }
         if kind == .keyboard && triggerKey == nil { return L10n.text("请录入触发快捷键。") }
         if kind == .keyboard && triggerKey?.isSafeTrigger != true { return L10n.text("请使用修饰键组合或功能键。") }
@@ -422,6 +427,16 @@ public enum RuleResolver {
             return a.offset < b.offset
         }.map(\.element)
     }
+    /// Group gestures like the picker, keeping equal triggers in their saved order.
+    public static func trackpadLibraryOrder(_ rules: [Rule]) -> [Rule] {
+        let gestures = TrackpadGesture.chords.flatMap(\.options) + [.drawing]
+        let ranks = Dictionary(uniqueKeysWithValues: gestures.enumerated().map { ($0.element, $0.offset) })
+        return rules.enumerated().filter { $0.element.kind == .trackpad }.sorted { a, b in
+            let left = a.element.padGesture.flatMap { ranks[$0] } ?? Int.max
+            let right = b.element.padGesture.flatMap { ranks[$0] } ?? Int.max
+            return left == right ? a.offset < b.offset : left < right
+        }.map(\.element)
+    }
     /// Exact app rules replace equivalent global triggers, including explicit block rules.
     public static func scoped(_ rules: [Rule], bundleID: String) -> [Rule] {
         let active = rules.filter { $0.enabled && $0.validationError == nil && ($0.bundleID.isEmpty || $0.bundleID == bundleID) }
@@ -456,7 +471,7 @@ public enum RuleResolver {
         var result: [String] = []
         for i in active.indices {
             for j in active.indices where j > i && active[i].bundleID == active[j].bundleID {
-                if sameTrigger(active[i], active[j]) { result.append(L10n.text("「%1$@」和「%2$@」使用相同触发方式。", "\(active[i].name)", "\(active[j].name)")) }
+                if sameTrigger(active[i], active[j]) { result.append(L10n.text("「%1$@」和「%2$@」使用相同触发方式。", "\(active[i].displayName)", "\(active[j].displayName)")) }
             }
         }
         return result

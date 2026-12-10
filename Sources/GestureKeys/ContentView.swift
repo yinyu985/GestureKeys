@@ -106,7 +106,7 @@ struct ContentView: View {
             } scope: {
                 Text(L10n.text("应用范围"))
             } hint: {
-                Text(L10n.text("触发提示")).help(L10n.text("触发规则时显示规则名称"))
+                Text(L10n.text("触发提示")).help(L10n.text("触发时显示备注，未填写时显示动作"))
             } status: {
                 Text(L10n.text("启用"))
             } tools: {
@@ -151,8 +151,8 @@ private struct RuleColumns<Trigger: View, Action: View, Scope: View, Hint: View,
     var body: some View {
         HStack(spacing: 6) {
             trigger.frame(width: 125, alignment: .leading)
-            action.frame(width: 166, alignment: .leading)
-            scope.frame(width: 96, alignment: .leading)
+            action.frame(width: 190, alignment: .leading)
+            scope.frame(width: 72, alignment: .leading)
             hint.frame(width: 68)
             status.frame(width: 48)
             tools.frame(width: 84, alignment: .trailing)
@@ -183,14 +183,7 @@ struct RuleRow: View {
     @ObservedObject var model: AppModel
     @Binding var rule: Rule
     @State private var hovered = false
-    private var friendlyName: String {
-        if rule.action == .shortcut, let key = rule.outputKey, rule.name == key.display {
-            let names: [Shortcut: String] = [Shortcut(13, 0x100000): L10n.text("关闭标签或窗口"), Shortcut(12, 0x100000): L10n.text("退出应用"),
-                Shortcut(8, 0x100000): L10n.text("复制"), Shortcut(9, 0x100000): L10n.text("粘贴"), Shortcut(36): L10n.text("回车"), Shortcut(33, 0x100000): L10n.text("后退")]
-            return names[key] ?? rule.name
-        }
-        return rule.displayName
-    }
+    private var friendlyName: String { rule.displayName }
     var body: some View {
         RuleColumns {
             if rule.kind == .keyboard {
@@ -203,7 +196,7 @@ struct RuleRow: View {
                     HStack(spacing: 4) {
                         if model.padRuleStatus(rule) != nil { Image(systemName: "exclamationmark.circle") }
                         Text(rule.triggerDescription).lineLimit(1)
-                        if rule.isSelectionSwipe { Image(systemName: "text.cursor").accessibilityLabel(L10n.text("仅在选中文字时触发")) }
+                        if rule.isSelectionSwipe { Image(systemName: "text.cursor").accessibilityLabel(L10n.text("有选中文字时优先使用此规则")) }
                     }.font(.system(size: 11)).foregroundStyle(Ink.accentText)
                 }.buttonStyle(.plain).help(model.padRuleStatus(rule) ?? rule.triggerDescription)
             } else {
@@ -223,15 +216,9 @@ struct RuleRow: View {
             }
         } action: {
             Button { model.edit(rule) } label: {
-                HStack(spacing: 8) {
-                    Text(friendlyName).foregroundStyle(Ink.primary).fontWeight(.medium).lineLimit(1).layoutPriority(1)
-                    if rule.action == .shortcut, let key = rule.outputKey, key.display != friendlyName {
-                        Text(key.display).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.secondary).lineLimit(1).fixedSize()
-                    } else if rule.action != .shortcut, rule.actionDescription != friendlyName {
-                        Text(rule.actionDescription).foregroundStyle(Ink.secondary).lineLimit(1)
-                    }
-                }.font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(rule.actionDescription == friendlyName ? friendlyName : "\(friendlyName) · \(rule.actionDescription)")
+                Text(rule.actionDescription).foregroundStyle(Ink.primary).fontWeight(.medium).lineLimit(1)
+                    .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(rule.actionDescription)
         } scope: {
             let title = ApplicationNames.scope(for: rule)
             Button { model.edit(rule) } label: {
@@ -240,7 +227,7 @@ struct RuleRow: View {
             }.buttonStyle(.plain).help(L10n.text("应用范围：%1$@", "\(title)"))
         } hint: {
             Toggle(L10n.text("显示触发提示：%1$@", "\(friendlyName)"), isOn: Binding(get: { rule.showsName == true }, set: { model.setTriggerHint($0, for: rule.id) }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini).help(L10n.text("触发规则时显示规则名称"))
+                .labelsHidden().toggleStyle(.switch).controlSize(.mini).help(L10n.text("触发时显示备注，未填写时显示动作"))
         } status: {
             Toggle(L10n.text("启用 %1$@", "\(friendlyName)"), isOn: Binding(get: { rule.enabled }, set: { model.setEnabled($0, for: rule) }))
                 .labelsHidden().toggleStyle(.switch).controlSize(.mini)

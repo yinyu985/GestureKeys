@@ -24,7 +24,8 @@ struct CoreChecks {
     @MainActor static func main() throws {
         let suite = GestureCoreTests()
         let checks: [(String, () throws -> Void)] = [
-            ("trackpad swipes, armed drawing, cancellation and scoped bindings", suite.testTrackpad),
+            ("trackpad swipes, single finger rejection, cancellation and scoped bindings", suite.testTrackpad),
+            ("close two-finger drawings and scrolling", suite.testTwoFingerDrawing),
             ("modifier normalization", suite.testModifiersDropDeviceBits),
             ("left/right output sequences and legacy shortcuts", suite.testPhysicalOutput),
             ("safe keyboard triggers", suite.testPlainTypingCannotBeRegistered),
@@ -35,7 +36,7 @@ struct CoreChecks {
             ("all preset shapes", suite.testPresetsRecognizeWithoutCrossMatches),
             ("circle direction is independent of the starting point", suite.testCircleDirections),
             ("V presets accept either starting side", suite.testVDirections),
-            ("four corner orders stay distinct", suite.testCornerDirections),
+            ("eight corner orders stay distinct", suite.testCornerDirections),
             ("noisy V", suite.testJitteredVMatchesV),
             ("ambiguous rejection", suite.testAmbiguousShapesDoNotExecute),
             ("rejection diagnostics use ranked distances and thresholds", suite.testRecognitionDiagnostics),
@@ -92,7 +93,7 @@ final class GestureCoreTests {
     }
     func testPhysicalOutput() throws {
         let pure = Shortcut(physical: [58,55])!
-        XCTAssertEqual(pure.display, "L⌥ + L⌘")
+        XCTAssertEqual(pure.display, "⌥ + ⌘")
         XCTAssertEqual(pure.physicalSteps!.map(\.key), [58,55,55,58])
         XCTAssertEqual(pure.physicalSteps!.map(\.flags), [0x80020,0x180028,0x80020,0])
         XCTAssertTrue(pure.physicalSteps!.allSatisfy(\.modifier))
@@ -107,7 +108,7 @@ final class GestureCoreTests {
     }
     func testModifiersDropDeviceBits() {
         XCTAssertEqual(Shortcut(18, 270592), Shortcut(18, 0x40000))
-        XCTAssertEqual(Shortcut(18, 270592).display, "⌃1")
+        XCTAssertEqual(Shortcut(18, 270592).display, "⌃ + 1")
     }
     @MainActor func testLayoutLabels() throws {
         // Read installed layouts (including disabled ones); never select an input source.
@@ -120,10 +121,10 @@ final class GestureCoreTests {
         let keys = [Shortcut(6, 0x100000), Shortcut(16, 0x100000)]
         defer { KeyboardLayoutLabels.refresh() }
         KeyboardLayoutLabels.refresh(from: try layout("German"))
-        XCTAssertEqual(keys.map(\.display), ["⌘Y", "⌘Z"])
-        XCTAssertEqual(Shortcut(123, 0x40000).display, "⌃←")
+        XCTAssertEqual(keys.map(\.display), ["⌘ + Y", "⌘ + Z"])
+        XCTAssertEqual(Shortcut(123, 0x40000).display, "⌃ + ←")
         KeyboardLayoutLabels.refresh(from: try layout("US"))
-        XCTAssertEqual(keys.map(\.display), ["⌘Z", "⌘Y"])
+        XCTAssertEqual(keys.map(\.display), ["⌘ + Z", "⌘ + Y"])
         XCTAssertEqual(keys.map(\.keyCode), [6, 16])
     }
     func testPlainTypingCannotBeRegistered() {
@@ -167,6 +168,10 @@ final class GestureCoreTests {
             (.upThenLeft, [.init(94, 97), .init(90, 52), .init(93, 6), .init(50, 8), .init(7, 4)]),
             (.rightThenDown, [.init(4, 9), .init(52, 6), .init(93, 11), .init(96, 52), .init(91, 96)]),
             (.leftThenDown, [.init(95, 6), .init(52, 9), .init(8, 4), .init(5, 55), .init(9, 97)]),
+            (.downThenLeft, [.init(94, 6), .init(97, 54), .init(92, 97), .init(50, 95), .init(5, 99)]),
+            (.l, [.init(6, 4), .init(9, 55), .init(5, 96), .init(52, 98), .init(96, 93)]),
+            (.leftThenUp, [.init(96, 95), .init(52, 98), .init(6, 94), .init(9, 50), .init(4, 5)]),
+            (.rightThenUp, [.init(5, 96), .init(51, 93), .init(95, 98), .init(98, 52), .init(94, 5)]),
             (.upThenLeft, [.init(160, 95), .init(158, 40), .init(17, 38)]),
             (.rightThenDown, [.init(45, 75), .init(185, 75), .init(184, 135)]),
             (.rightThenDown, hookedCorner),
@@ -602,6 +607,14 @@ final class GestureCoreTests {
         let rules = [side, right, commandOne, middle, four, rightClick, one]
         XCTAssertEqual(RuleResolver.libraryOrder(rules, keyboard: false).map(\.id), [right.id, rightClick.id, middle.id, side.id])
         XCTAssertEqual(RuleResolver.libraryOrder(rules, keyboard: true).map(\.id), [one.id, four.id, commandOne.id])
+        var two = Rule(kind: .trackpad, action: .copy); two.padGesture = .twoLeft
+        var three = Rule(kind: .trackpad, action: .copy); three.padGesture = .threeUp
+        var threeAgain = Rule(kind: .trackpad, action: .paste); threeAgain.padGesture = .threeUp
+        var fourTap = Rule(kind: .trackpad, action: .copy); fourTap.padGesture = .fourDoubleTap
+        var drawing = Rule(kind: .trackpad, action: .copy); drawing.padGesture = .drawing
+        let original = [drawing, three, fourTap, two, threeAgain, right]
+        XCTAssertEqual(RuleResolver.trackpadLibraryOrder(original).map(\.id), [two.id, three.id, threeAgain.id, fourTap.id, drawing.id])
+        XCTAssertEqual(original.map(\.id), [drawing.id, three.id, fourTap.id, two.id, threeAgain.id, right.id])
     }
     func testBlankRulesAndActions() {
         let rule = Rule(name: "", button: 0, action: .unassigned)
@@ -630,6 +643,19 @@ final class GestureCoreTests {
         }
     }
     func testOpenLocations() throws {
+        var unnamed = Rule(kind: .click, action: .minimizeWindow)
+        XCTAssertNil(unnamed.validationError)
+        XCTAssertEqual(unnamed.displayName, ActionKind.minimizeWindow.title)
+        unnamed.name = "  My remark  "
+        XCTAssertEqual(unnamed.displayName, "My remark")
+        XCTAssertEqual(unnamed.actionDescription, ActionKind.minimizeWindow.title)
+        let restored = try JSONDecoder().decode(Rule.self, from: JSONEncoder().encode(unnamed))
+        XCTAssertEqual(restored.name, unnamed.name)
+        var shortcut = Rule(kind: .click, action: .shortcut, output: Shortcut(12, 0x100000))
+        XCTAssertEqual(shortcut.actionDescription, "\(ActionKind.shortcut.title) | ⌘ + Q")
+        shortcut.action = .openApplication
+        shortcut.appPath = "/Applications/RustDesk.app"
+        XCTAssertEqual(shortcut.actionDescription, "\(ActionKind.openApplication.title) | RustDesk")
         var link = Rule(name: "Docs", kind: .click, action: .openLink)
         XCTAssertNotNil(link.validationError)
         for input in ["example.com", "https:///no-host", "http://exa mple.com", "file:///tmp/test", "javascript:alert(1)", "https://user:secret@example.com"] {
@@ -640,7 +666,7 @@ final class GestureCoreTests {
         link.linkAddress = "  https://example.com/path?q=test&mode=2#guide  "
         XCTAssertEqual(link.locationToOpen?.absoluteString, "https://example.com/path?q=test&mode=2#guide")
         XCTAssertNil(link.validationError)
-        XCTAssertEqual(link.actionDescription, "example.com")
+        XCTAssertEqual(link.actionDescription, "\(ActionKind.openLink.title) | example.com")
         XCTAssertNotNil(Rule.webURL("http://127.0.0.1:8080"))
         var item = Rule(name: "Project files", kind: .click, action: .openFileOrFolder)
         for path in ["", "./folder", "~/Downloads", "/tmp/not\0allowed"] {
@@ -710,6 +736,132 @@ final class GestureCoreTests {
 }
 
 extension GestureCoreTests {
+    func testTwoFingerDrawing() {
+        let arc = Shape.preset(.c).map { StrokePoint(0.48 + $0.x / 450, 0.3 + $0.y / 320) }
+        func replay(_ path: [StrokePoint], gap: Double = 0.13, change: Double = 0, click: Bool = false,
+                    rotate: Bool = false, enabled: Bool = true, interrupted: Bool = false) -> TrackpadStroke? {
+            var session = TrackpadSession()
+            let first = path[0]
+            _ = session.update([TrackpadContact(3, first.x - gap / 2, first.y)], time: 0, context: 1, allowDrawing: enabled, aspectRatio: 1.48)
+            for (i, p) in path.enumerated() {
+                let dx = gap + change * Double(i) / Double(path.count - 1)
+                let dy = rotate ? 0.17 * Double(i) / Double(path.count - 1) : 0
+                let a = TrackpadContact(3, p.x - dx / 2, p.y - dy), b = TrackpadContact(8, p.x + dx / 2, p.y + dy)
+                XCTAssertNil(session.update(i.isMultiple(of: 2) ? [a,b] : [b,a], time: 0.02 + Double(i) * 0.01,
+                                            context: 1, allowDrawing: enabled, pressed: click && i == 2, aspectRatio: 1.48))
+            }
+            let end = 0.04 + Double(path.count) * 0.01
+            _ = session.update([TrackpadContact(8, first.x, first.y)], time: end, context: 1, allowDrawing: enabled)
+            return session.update([], time: end + 0.02, context: interrupted ? 2 : 1, allowDrawing: enabled)
+        }
+        let corners: [ShapePreset] = [.upThenLeft, .upThenRight, .downThenLeft, .l, .leftThenUp, .leftThenDown, .rightThenUp, .rightThenDown]
+        let cornerRules = corners.map { preset -> Rule in
+            var rule = Rule(kind: .trackpad, points: Shape.preset(preset), shapeName: preset.rawValue, action: .block)
+            rule.padGesture = .drawing
+            return rule
+        }
+        for (preset, rule) in zip(corners, cornerRules) {
+            let vertices = Shape.preset(preset).map { StrokePoint(0.36 + $0.x / 500, 0.32 + $0.y / 350) }
+            let path = (0..<2).flatMap { segment in
+                (0..<10).map { i in
+                    let t = Double(i) / 10
+                    return StrokePoint(vertices[segment].x * (1 - t) + vertices[segment + 1].x * t,
+                                       vertices[segment].y * (1 - t) + vertices[segment + 1].y * t)
+                }
+            } + [vertices[2]]
+            guard case .twoFingerDrawing(let stroke) = replay(path),
+                  case .matched(let id, _) = Shape.recognize(stroke, rules: cornerRules), id == rule.id
+            else { XCTFail("Two-finger corner did not match \(preset)") }
+        }
+        guard case .twoFingerDrawing(let points) = replay(arc) else { XCTFail("Paired C with staggered touchdown and lift") }
+        XCTAssertEqual(points.count, arc.count)
+        var c = Rule(kind: .trackpad, points: Shape.preset(.c), action: .block)
+        c.padGesture = .drawing
+        guard case .matched(let id, _) = Shape.recognize(points, rules: [c]) else { XCTFail("Pair midpoint must match saved freehand C") }
+        XCTAssertEqual(id, c.id)
+        let savedC = (0...80).map { i -> StrokePoint in
+            let angle = (-32.0 - Double(i) * 296 / 80) * .pi / 180
+            return StrokePoint(60 + 51 * cos(angle), 58 + 47 * sin(angle))
+        }
+        c.points = savedC
+        for range in [10...72, 19...67, 0...56, 22...80] {
+            guard case .matched(let match, _) = Shape.recognize(Array(savedC[range]), rules: [c]) else {
+                XCTFail("Open C with trimmed ends should match an existing freehand binding")
+            }
+            XCTAssertEqual(match, c.id)
+        }
+        for other in [ShapePreset.circle, .v, .less, .down, .l] {
+            XCTAssertEqual(Shape.recognize(Shape.preset(other), rules: [c]), .noMatch)
+        }
+        guard case .matched(let backward, _) = Shape.recognize(Array(savedC.reversed()), rules: [c]), backward == c.id
+        else { XCTFail("A C can start at the lower tip") }
+        var reverseC = c
+        reverseC.id = UUID()
+        reverseC.points = Array(savedC.reversed())
+        guard case .matched(let reverseID, _) = Shape.recognize(Array(savedC[19...67].reversed()), rules: [reverseC])
+        else { XCTFail("Reverse-recorded C should tolerate the same open ends") }
+        XCTAssertEqual(reverseID, reverseC.id)
+        for (points, expected) in [(savedC, c.id), (Array(savedC.reversed()), reverseC.id)] {
+            guard case .matched(let id, _) = Shape.recognize(points, rules: [c, reverseC]), id == expected
+            else { XCTFail("Respect separately recorded C directions") }
+        }
+        let almostClosedC = (0...50).map { i -> StrokePoint in
+            let angle = (-14.0 - 332.0 * Double(i) / 50) * .pi / 180
+            return StrokePoint(50 + 50 * cos(angle), 50 + 47 * sin(angle))
+        }
+        guard case .matched(let id, _) = Shape.recognize(almostClosedC, rules: [c]), id == c.id
+        else { XCTFail("A C with a small opening on its right still matches") }
+
+        for (sweep, width, tilt) in [(100.0, 0.70, 0.0), (133, 0.55, -0.43), (175, 0.85, 0.50)] {
+            let roughC = (0...49).map { i -> StrokePoint in
+                let angle = (.pi / 180) * (180 + sweep * (0.5 - pow(Double(i) / 49, 1.25)))
+                let x = width * cos(angle) + 0.015 * sin(Double(i) * 1.7), y = sin(angle)
+                return StrokePoint(0.53 + 0.13 * (x * cos(tilt) - y * sin(tilt)),
+                                   0.54 + 0.19 * (x * sin(tilt) + y * cos(tilt)))
+            }
+            guard case .twoFingerDrawing(let roughPoints) = replay(roughC),
+                  case .matched(let matched, _) = Shape.recognize(roughPoints, rules: [c]) else {
+                XCTFail("A short, narrow or tilted C without neat tips should still match")
+            }
+            XCTAssertEqual(matched, c.id)
+        }
+        let shallowScroll = (0...30).map { i -> StrokePoint in
+            let t = Double(i) / 30
+            return StrokePoint(0.53 - 0.007 * sin(.pi * t), 0.33 + 0.30 * t)
+        }
+        XCTAssertNil(replay(shallowScroll))
+        let rightArc = savedC.map { StrokePoint(120 - $0.x, $0.y) }
+        XCTAssertEqual(Shape.recognize(rightArc, rules: [c]), .noMatch)
+        var seven = Rule(kind: .trackpad, points: Shape.preset(.seven), action: .block)
+        seven.padGesture = .drawing
+        guard case .matched(let sevenID, _) = Shape.recognize(seven.points, rules: [c, seven]), sevenID == seven.id
+        else { XCTFail("C tolerance must preserve the 7 binding") }
+        // One finger has already begun to move when the second lands. A transient
+        // separation at the bend must not cancel an otherwise coherent pair.
+        var latePair = TrackpadSession()
+        _ = latePair.update([TrackpadContact(3, 0.40, 0.29)], time: 0, context: 1, allowDrawing: true)
+        _ = latePair.update([TrackpadContact(3, 0.49, 0.32)], time: 0.12, context: 1, allowDrawing: true)
+        for (i, point) in arc.enumerated() {
+            let gap = i == 10 ? 0.30 : 0.12
+            _ = latePair.update([TrackpadContact(3, point.x-gap/2, point.y), TrackpadContact(8, point.x+gap/2, point.y)],
+                                time: 0.27 + Double(i)*0.01, context: 1, allowDrawing: true, aspectRatio: 1.48)
+        }
+        guard case .twoFingerDrawing = latePair.update([], time: 0.70, context: 1, allowDrawing: true)
+        else { XCTFail("Late second finger and brief finger slip should still draw") }
+
+        for delta in [(0.0,0.3), (0.3,0), (0.25,0.25), (-0.15,-0.3)] {
+            let scroll = (0...20).map { i in StrokePoint(0.5 + delta.0 * Double(i) / 20, 0.45 + delta.1 * Double(i) / 20) }
+            XCTAssertNil(replay(scroll))
+            XCTAssertNil(replay(scroll + scroll.reversed()))
+        }
+        XCTAssertNil(replay(arc, gap: 0.35))
+        XCTAssertNil(replay(arc, change: 0.15))
+        XCTAssertNil(replay(arc, rotate: true))
+        XCTAssertNil(replay(arc, click: true))
+        XCTAssertNil(replay(arc, enabled: false))
+        XCTAssertNil(replay(arc, interrupted: true))
+    }
+
     func testTrackpad() {
         func touches(_ n: Int, _ dx: Double = 0, _ dy: Double = 0) -> [TrackpadContact] {
             (0..<n).map { TrackpadContact($0, 0.3 + Double($0) * 0.05 + dx, 0.45 + dy) }
@@ -736,37 +888,93 @@ extension GestureCoreTests {
             _ = s.update(touches(3,x,y), time: 1.2, context: context, allowDrawing: false, pressed: pressed)
             XCTAssertNil(s.update([], time: 1.4, context: context, allowDrawing: false))
         }
+        func tap(_ session: inout TrackpadSession, _ n: Int, at time: Double, dx: Double = 0,
+                 moved: Double = 0, pressed: Bool = false, context: UInt64 = 1) -> TrackpadStroke? {
+            _ = session.update(touches(1, dx), time: time, context: context, allowDrawing: false)
+            _ = session.update(touches(n, dx), time: time + 0.02, context: context, allowDrawing: false, pressed: pressed)
+            _ = session.update(touches(n, dx + moved), time: time + 0.04, context: context, allowDrawing: false)
+            _ = session.update(touches(1, dx), time: time + 0.06, context: context, allowDrawing: false)
+            return session.update([], time: time + 0.08, context: context, allowDrawing: false)
+        }
+        var pair = TrackpadSession()
+        XCTAssertNil(tap(&pair, 3, at: 0))
+        XCTAssertEqual(tap(&pair, 3, at: 0.22, dx: 0.015), .tap(.threeDoubleTap))
+        XCTAssertNil(tap(&pair, 3, at: 0.42))
+        var fourPair = TrackpadSession()
+        XCTAssertNil(tap(&fourPair, 4, at: 0))
+        XCTAssertEqual(tap(&fourPair, 4, at: 0.22), .tap(.fourDoubleTap))
+        XCTAssertNil(tap(&fourPair, 4, at: 0.45))
+        XCTAssertNil(tap(&fourPair, 3, at: 0.65))
+        var twoPair = TrackpadSession()
+        XCTAssertNil(tap(&twoPair, 2, at: 0))
+        XCTAssertEqual(tap(&twoPair, 2, at: 0.22), .tap(.twoDoubleTap))
+        for (dx, dy, gesture) in [(0.20, 0.0, TrackpadGesture.twoRight), (-0.20, 0.0, .twoLeft),
+                                   (0.0, -0.20, .twoUp), (0.0, 0.20, .twoDown)] {
+            for bound: Set<TrackpadGesture> in [[], [gesture]] {
+                var session = TrackpadSession()
+                _ = session.update(touches(2), time: 0, context: 0, allowDrawing: true, twoFingerSwipes: bound)
+                _ = session.update(touches(2, dx, dy), time: 0.2, context: 0, allowDrawing: true, twoFingerSwipes: bound)
+                XCTAssertEqual(session.trailPoints(swipes: bound, allowDrawing: true).count, bound.isEmpty ? 0 : 2)
+                XCTAssertEqual(session.update([], time: 0.3, context: 0, allowDrawing: false, twoFingerSwipes: bound),
+                               bound.isEmpty ? nil : .swipe(gesture))
+            }
+        }
+        var liveDrawing = TrackpadSession()
+        _ = liveDrawing.update(touches(2), time: 0, context: 1, allowDrawing: true)
+        _ = liveDrawing.update(touches(2, 0.10, 0.15), time: 0.1, context: 1, allowDrawing: true)
+        XCTAssertTrue(liveDrawing.trailPoints(swipes: [], allowDrawing: true).isEmpty)
+        _ = liveDrawing.update(touches(2, 0.20, 0), time: 0.2, context: 1, allowDrawing: true)
+        XCTAssertEqual(liveDrawing.trailPoints(swipes: [], allowDrawing: true), liveDrawing.drawingPoints)
+        XCTAssertEqual(liveDrawing.drawingPoints.count, 3)
+        XCTAssertTrue(liveDrawing.trailPoints(swipes: [], allowDrawing: false).isEmpty)
+        _ = liveDrawing.update(touches(2, 0.20, 0), time: 0.25, context: 2, allowDrawing: true)
+        XCTAssertTrue(liveDrawing.trailPoints(swipes: [], allowDrawing: true).isEmpty)
+        for (count, start, dx, moved, pressed, epoch) in [
+            (2, 0.2, 0.0, 0.0, false, UInt64(1)), (4, 0.2, 0, 0, false, 1),
+            (3, 0.8, 0, 0, false, 1), (3, 0.2, 0.2, 0, false, 1),
+            (3, 0.2, 0, 0.08, false, 1), (3, 0.2, 0, 0, true, 1), (3, 0.2, 0, 0, false, 2)
+        ] {
+            var session = TrackpadSession()
+            XCTAssertNil(tap(&session, 3, at: 0))
+            XCTAssertNil(tap(&session, count, at: start, dx: dx, moved: moved, pressed: pressed, context: epoch))
+        }
+        // A 0.14-height swipe spans less than 0.10 of the width on a MacBook trackpad.
+        for n in [3, 4] {
+            for (dx, dy, expected) in [(0.14, 0.0, n == 3 ? TrackpadGesture.threeRight : .fourRight),
+                                       (-0.14, 0.0, n == 3 ? .threeLeft : .fourLeft),
+                                       (0, 0.14, n == 3 ? .threeDown : .fourDown),
+                                       (0, -0.14, n == 3 ? .threeUp : .fourUp)] {
+                var session = TrackpadSession()
+                _ = session.update(touches(n), time: 0, context: 1, allowDrawing: false, aspectRatio: 1.48, recordSwipeTrail: true)
+                XCTAssertTrue(session.trailPoints(swipes: [expected], allowDrawing: false).isEmpty)
+                _ = session.update(touches(n, dx / 1.48, dy), time: 0.2, context: 1, allowDrawing: false, aspectRatio: 1.48, recordSwipeTrail: true)
+                let trail = session.trailPoints(swipes: [expected], allowDrawing: false)
+                XCTAssertEqual(trail.count, 2)
+                if let first = trail.first, let last = trail.last {
+                    XCTAssertTrue(abs(last.x - first.x - dx * 100) < 0.01)
+                    XCTAssertTrue(abs(last.y - first.y - dy * 100) < 0.01)
+                }
+                XCTAssertTrue(session.trailPoints(swipes: [], allowDrawing: false).isEmpty)
+                XCTAssertEqual(session.update([], time: 0.3, context: 1, allowDrawing: false), .swipe(expected))
+                XCTAssertTrue(session.trailPoints(swipes: [expected], allowDrawing: false).isEmpty)
+            }
+        }
         let template = Shape.preset(.v)
         var drawing = Rule(name: "V", kind: .trackpad, points: template, shapeName: "V", action: .dictation)
         drawing.padGesture = .drawing
-        for (top, dwell, allowed, recognized) in [(0.1, 0.5, true, true), (0.4, 0.5, true, false),
-                                                    (0.1, 0.02, true, false), (0.1, 0.5, false, false)] {
-            var s = TrackpadSession()
-            let path = [StrokePoint(0,0), StrokePoint(0.1,0.2), StrokePoint(0.2,0.4),
-                        StrokePoint(0.3,0.2), StrokePoint(0.4,0)]
-            _ = s.update([TrackpadContact(9,0.3,top)], time: 0, context: 0, allowDrawing: allowed)
-            for (i,p) in path.enumerated() {
-                _ = s.update([TrackpadContact(9,0.3+p.x,top+p.y)], time: dwell+Double(i)*0.01,
-                             context: 0, allowDrawing: allowed)
+        // A single finger must never draw, even after a long dwell or on the editor canvas.
+        for canvas in [false, true] {
+            for dwell in [0.02, 0.5, 1.0] {
+                var session = TrackpadSession()
+                let path = [StrokePoint(0.3,0.1), StrokePoint(0.4,0.3), StrokePoint(0.5,0.5), StrokePoint(0.7,0.1)]
+                _ = session.update([TrackpadContact(9, path[0].x, path[0].y)], time: 0, context: 0, allowDrawing: true, recordOnCanvas: canvas)
+                for (i, point) in path.enumerated() {
+                    XCTAssertNil(session.update([TrackpadContact(9, point.x, point.y)], time: dwell + Double(i) * 0.02, context: 0, allowDrawing: true, recordOnCanvas: canvas))
+                    XCTAssertTrue(session.drawingPoints.isEmpty)
+                }
+                XCTAssertNil(session.update([], time: dwell + 0.2, context: 0, allowDrawing: true, recordOnCanvas: canvas))
             }
-            let result = s.update([], time: 1, context: 0, allowDrawing: allowed)
-            if recognized {
-                guard case .drawing(let points) = result, case .matched(let id, _) = Shape.recognize(points, rules: [drawing]),
-                      id == drawing.id else { XCTFail("Armed V must match") }
-            } else { XCTAssertNil(result) }
         }
-        var circle = drawing
-        circle.points = Shape.preset(.circle)
-        circle.shapeName = ShapePreset.circle.rawValue
-        var loop = TrackpadSession()
-        _ = loop.update([TrackpadContact(1, 0.5, 0.1)], time: 0, context: 0, allowDrawing: true)
-        for index in 0...64 {
-            let angle = Double(index) * .pi / 32
-            let finger = TrackpadContact(1, 0.5 + sin(angle) * 0.15, 0.34 - cos(angle) * 0.24)
-            _ = loop.update([finger], time: 0.5 + Double(index) / 100, context: 0, allowDrawing: true, aspectRatio: 1.6)
-        }
-        guard case .drawing(let loopPoints) = loop.update([], time: 1.2, context: 0, allowDrawing: true),
-              case .matched = Shape.recognize(loopPoints, rules: [circle]) else { XCTFail("Physical circle on a wide trackpad") }
         var plain = Rule(kind: .trackpad, action: .nextDesktop)
         plain.padGesture = .threeRight
         var selected = plain

@@ -221,8 +221,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.configuration = original
         let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"] ?? "1"
         if mode.contains("trackpad-editor") {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
             model.page = .trackpad
-            var drawing = Rule(name: "V", kind: .trackpad, points: Shape.preset(.v), shapeName: "V", action: .dictation)
+            var drawing = Rule(name: "Freehand V", kind: .trackpad, points: Shape.preset(.v), shapeName: "V", action: .cut)
             drawing.padGesture = .drawing
             model.editor = RuleDraft(rule: drawing, isNew: true)
         } else if let gesture = model.configuration.rules.first(where: { mode.contains("space-editor") ? $0.action == .previousDesktop : $0.kind == .gesture }) {
@@ -234,6 +236,80 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let view = window.attachedSheet?.contentView ?? window.contentView, let model,
               let canvas = descendants(view).compactMap({ $0 as? StrokeCanvasView }).first else {
             fputs("SMOKE FAIL: no gesture canvas\n", stderr); exit(1)
+        }
+        let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"] ?? "1"
+        if mode.contains("trackpad-editor") {
+            guard let sheet = canvas.window, let draft = model.editor else { exit(1) }
+            let inside = sheet.convertPoint(toScreen: canvas.convert(NSPoint(x: canvas.bounds.midX, y: canvas.bounds.midY), to: nil))
+            let outside = NSPoint(x: sheet.frame.maxX + 1, y: sheet.frame.maxY + 1)
+            guard model.pad.editorCanvas === canvas, !canvas.canStartTrackpadDrawing(at: inside),
+                  !canvas.canStartTrackpadDrawing(at: outside) else {
+                fputs("SMOKE FAIL: trackpad canvas hit test, key=\(sheet.isKeyWindow), active=\(NSApp.isActive)\n", stderr); exit(1)
+            }
+            func findClear(_ node: AnyObject) -> AnyObject? {
+                if node.accessibilityRole?() == .button,
+                   node.accessibilityLabel?() == L10n.text("清空") || node.accessibilityTitle?() == L10n.text("清空") { return node }
+                for child in node.accessibilityChildren?() ?? [] {
+                    if let button = findClear(child as AnyObject) { return button }
+                }
+                return nil
+            }
+            guard let clear = findClear(sheet), let clearFrame = clear.accessibilityFrame?(),
+                  clear.accessibilityPerformPress?() == true else {
+                fputs("SMOKE FAIL: clear drawing through editor button\n", stderr); exit(1)
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+            let clearPoint = NSPoint(x: clearFrame.midX, y: clearFrame.midY)
+            guard canvas.savedPoints.isEmpty, !canvas.canStartTrackpadDrawing(at: clearPoint), canvas.canStartTrackpadDrawing(at: inside) else {
+                fputs("SMOKE FAIL: empty canvas must only accept touchdown inside\n", stderr); exit(1)
+            }
+            for (i, pointer) in [clearPoint, inside, inside].enumerated() {
+                model.pad.receive([TrackpadContact(2, 0.4 - Double(i) * 0.1, 0.4)], time: Double(i) * 0.04,
+                                  pressed: false, aspectRatio: 1.48, pointer: pointer)
+                guard canvas.displayedPoints.isEmpty else { fputs("SMOKE FAIL: recorded movement into canvas\n", stderr); exit(1) }
+            }
+            model.pad.receive([], time: 0.14, pressed: false, aspectRatio: 1.48, pointer: inside)
+            guard canvas.savedPoints.isEmpty else { fputs("SMOKE FAIL: saved positioning stroke\n", stderr); exit(1) }
+            let path = [(0.25, 0.3), (0.32, 0.5), (0.40, 0.7), (0.48, 0.5), (0.55, 0.3)]
+            for (i, point) in path.enumerated() {
+                model.pad.receive([TrackpadContact(3, point.0 - 0.06, point.1), TrackpadContact(4, point.0 + 0.06, point.1)],
+                                  time: 0.2 + Double(i) * 0.05, pressed: false,
+                                  aspectRatio: 1.48, pointer: i == 0 ? inside : outside)
+                guard canvas.displayedPoints.count == i + 1, canvas.savedPoints.isEmpty else {
+                    fputs("SMOKE FAIL: incremental trackpad canvas before lift\n", stderr); exit(1)
+                }
+            }
+            model.pad.receive([], time: 0.45, pressed: false, aspectRatio: 1.48, pointer: outside)
+            let points = canvas.savedPoints
+            guard points.count == path.count, canvas.displayedPoints == points, model.configuration == original else {
+                fputs("SMOKE FAIL: trackpad canvas lift\n", stderr); exit(1)
+            }
+            for i in 0..<4 {
+                model.pad.receive([TrackpadContact(5, 0.3 + Double(i) * 0.08, 0.4)], time: 0.6 + Double(i) * 0.03,
+                                  pressed: false, aspectRatio: 1.48, pointer: i == 0 ? inside : outside)
+            }
+            model.pad.receive([], time: 0.75, pressed: false, aspectRatio: 1.48, pointer: outside)
+            guard canvas.savedPoints == points, canvas.displayedPoints == points else {
+                fputs("SMOKE FAIL: movement toward Save overwrote the drawing\n", stderr); exit(1)
+            }
+            // Send the editor's default Save button through its normal keyboard equivalent.
+            let save = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: sheet.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                isARepeat: false, keyCode: 36)!
+            guard sheet.performKeyEquivalent(with: save),
+                  let data = try? Data(contentsOf: model.storageURL),
+                  let saved = try? JSONDecoder().decode(Configuration.self, from: data),
+                  let rule = saved.rules.first(where: { $0.id == draft.id }), rule.points == points,
+                  rule.shapeName.isEmpty, rule.action == .cut,
+                  case .matched(let id, _) = Shape.recognize(Shape.preset(.v), templates: RuleIndex(saved.rules).scoped(to: "test.editor").padShapes).match,
+                  id == rule.id else { fputs("SMOKE FAIL: save recorded V from editor and reload cut binding\n", stderr); exit(1) }
+            print("PASS two-finger V on empty canvas: live ink, automatic recording, editor save, reloaded cut rule")
+            model.configuration = original
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                model.editor = draft
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { self.captureSmoke(window, mode: mode) }
+            }
+            return
         }
         let samples: [(NSEvent.EventType, CGPoint)] = [(.rightMouseDown, CGPoint(x: 25, y: 100)), (.rightMouseDragged, CGPoint(x: 70, y: 90)), (.rightMouseUp, CGPoint(x: 140, y: 30))]
         for (type, point) in samples {
@@ -252,7 +328,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         print("PASS local gesture recorder preserves position and scale")
         model.configuration = original
-        let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"] ?? "1"
         if mode.contains("gesture") { model.page = .mouse }
         else if !mode.contains("trackpad-editor") { model.editor = nil }
         if mode.contains("general") { model.page = .general }

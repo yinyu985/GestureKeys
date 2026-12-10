@@ -26,6 +26,7 @@ enum ActionFailure: Sendable {
 
 final class EventEngine: @unchecked Sendable {
     static let marker: Int64 = 0x474b_4559_535f_3031
+    let trackpadScroll = TrackpadScrollGate()
     private let lock = NSLock()
     private var ruleIndex: RuleIndex?
     private var scopedRules = ScopedRules.empty
@@ -126,7 +127,7 @@ final class EventEngine: @unchecked Sendable {
         guard !suspended, !stopping else { return }
         let rule: Rule?
         switch stroke {
-        case .swipe(let gesture):
+        case .swipe(let gesture), .tap(let gesture):
             let fallback = rules.padSwipes[gesture]
             if let selected = rules.selectionSwipes[gesture] {
                 actions.async { [weak self] in
@@ -137,9 +138,22 @@ final class EventEngine: @unchecked Sendable {
                 return
             }
             rule = fallback
-        case .drawing(let points):
-            guard case .matched(let id, _) = Shape.recognize(points, templates: rules.padShapes).match else { return }
-            rule = rules.padShapes.first { $0.rule.id == id }?.rule
+        case .twoFingerDrawing(let points):
+            let templates = rules.padShapes.filter(\.supportsTwoFingerDrawing)
+            let result = Shape.recognize(points, templates: templates)
+            var facts = ["app": target.app, "points": String(points.count), "fingers": "2"]
+            if let best = result.candidates.first {
+                facts["closest_rule"] = best.ruleID.uuidString
+                facts["distance"] = String(best.distance)
+            }
+            guard case .matched(let id, _) = result.match else {
+                facts["reason"] = result.failure?.rawValue
+                diagnostics.record("trackpad.drawing_unmatched", facts)
+                return
+            }
+            facts["rule"] = id.uuidString
+            diagnostics.record("trackpad.drawing_matched", facts)
+            rule = templates.first { $0.rule.id == id }?.rule
         }
         if let rule { execute(rule, trace: UUID().uuidString, target: target) }
     }
@@ -185,7 +199,7 @@ final class EventEngine: @unchecked Sendable {
     }
     private func run() {
         let mask = [CGEventType.rightMouseDown, .rightMouseUp, .rightMouseDragged,
-                    .otherMouseDown, .otherMouseUp, .otherMouseDragged, .leftMouseDown]
+                    .otherMouseDown, .otherMouseUp, .otherMouseDragged, .leftMouseDown, .scrollWheel]
             .reduce(UInt64(0)) { $0 | (UInt64(1) << $1.rawValue) }
         let callback: CGEventTapCallBack = { proxy, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }
@@ -356,7 +370,7 @@ final class EventEngine: @unchecked Sendable {
             let destination = appPath.map { URL(fileURLWithPath: $0) } ?? rule.locationToOpen
             if let url = destination {
                 guard let run = self.currentRunID() else { return }
-                let name = appPath != nil ? url.deletingPathExtension().lastPathComponent : rule.actionDescription
+                let name = appPath != nil ? url.deletingPathExtension().lastPathComponent : (rule.actionTarget ?? rule.action.title)
                 DispatchQueue.main.async {
                     guard canExecute(confirmForeground: true) else { return }
                     self.onAction?(rule)
@@ -432,6 +446,7 @@ final class EventEngine: @unchecked Sendable {
     }
     private func handle(_ proxy: CGEventTapProxy?, _ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            trackpadScroll.invalidate()
             resolvePendingClick(replayOnly: true)
             releaseStroke("tap_flush", proxy: proxy)
             let reason = type == .tapDisabledByTimeout ? "timeout" : "system_request"
@@ -442,6 +457,7 @@ final class EventEngine: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         if event.getIntegerValueField(.eventSourceUserData) == Self.marker { return Unmanaged.passUnretained(event) }
+        if type == .scrollWheel { return trackpadScroll.suppress(event) ? nil : Unmanaged.passUnretained(event) }
         let (rules, showTrail, target, suspended, stopping) = snapshot()
         let app = target.app, button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
         let isDown = type == .rightMouseDown || type == .otherMouseDown
@@ -564,6 +580,43 @@ final class EventEngine: @unchecked Sendable {
             if let time { event.timestamp = UInt64(time * 1_000_000_000) }
             return e.handle(nil, type, event) == nil
         }
+        var restoredScroll: [Int64] = []
+        let scrollGate = TrackpadScrollGate { restoredScroll.append($0.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)) }
+        func wheel(_ delta: Int32, phase: Int64 = 2, momentum: Int64 = 0, continuous: Bool = true) -> CGEvent {
+            let e = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0)!
+            e.setIntegerValueField(.scrollWheelEventPointDeltaAxis1, value: Int64(delta))
+            e.setIntegerValueField(.scrollWheelEventIsContinuous, value: continuous ? 1 : 0)
+            e.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            e.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
+            return e
+        }
+        scrollGate.configure(enabled: true)
+        try require(scrollGate.suppress(wheel(2, phase: 0)), "First unphased scroll can precede the device callback")
+        scrollGate.begin(1)
+        try require(scrollGate.suppress(wheel(3)) && scrollGate.suppress(wheel(4, phase: 0)) &&
+                    scrollGate.suppress(wheel(3, continuous: false)) && !scrollGate.suppress(wheel(5, phase: 0, continuous: false)),
+                    "Drawing holds continuous or phased scroll and passes discrete mouse wheels")
+        try require(scrollGate.finish(1, consumeScroll: true) && restoredScroll.isEmpty, "Drawing drops buffered scroll from touchdown")
+        scrollGate.invalidate()
+        try require(scrollGate.suppress(wheel(0, phase: 4)) && scrollGate.suppress(wheel(4, phase: 0, momentum: 1)) &&
+                    scrollGate.suppress(wheel(3, phase: 1)) && scrollGate.suppress(wheel(4, phase: 0)),
+                    "End, inertia, late begin and unphased tail are consumed after foreground change")
+        scrollGate.begin(2)
+        _ = scrollGate.suppress(wheel(6, phase: 1))
+        _ = scrollGate.suppress(wheel(7))
+        try require(restoredScroll.isEmpty, "A straight lead is held until lift")
+        _ = scrollGate.finish(2, consumeScroll: false)
+        try require(restoredScroll == [6, 7] && !scrollGate.suppress(wheel(8, phase: 0, momentum: 1)), "Straight scroll resumes in order and passes inertia")
+        scrollGate.begin(3)
+        _ = scrollGate.suppress(wheel(9))
+        _ = scrollGate.finish(3, consumeScroll: false)
+        try require(restoredScroll == [6, 7, 9], "Short scroll is returned on lift")
+        scrollGate.beginScroll(4)
+        try require(!scrollGate.suppress(wheel(5, phase: 2)) && !scrollGate.finish(4, consumeScroll: true), "A wide pair can scroll immediately and cannot draw")
+        scrollGate.begin(5)
+        _ = scrollGate.suppress(wheel(10))
+        scrollGate.invalidate()
+        try require(restoredScroll == [6, 7, 9], "Old scroll does not replay into a new app")
         var swipe = Rule(kind: .trackpad, action: .closeTab)
         swipe.padGesture = .threeUp
         var drawingRule = Rule(kind: .trackpad, points: Shape.preset(.v), shapeName: "V", action: .dictation)
@@ -571,8 +624,34 @@ final class EventEngine: @unchecked Sendable {
         let pad = engine([swipe, drawingRule])
         pad.performTrackpad(.swipe(.threeUp))
         pad.performTrackpad(.swipe(.fourUp))
-        pad.performTrackpad(.drawing(Shape.preset(.v)))
+        pad.performTrackpad(.twoFingerDrawing(Shape.preset(.v)))
         try require(pad.verificationActions == [swipe.id, drawingRule.id], "Trackpad swipe and V dispatch")
+        let directions = TrackpadGesture.chords.flatMap { [$0.left, $0.right, $0.up, $0.down] }
+        let directionalRules = directions.map { gesture in
+            var rule = Rule(kind: .trackpad, action: .pressReturn, bundleID: "test.browser")
+            rule.padGesture = gesture
+            return rule
+        }
+        let swipes = engine(directionalRules)
+        for gesture in directions { swipes.performTrackpad(.swipe(gesture)) }
+        try require(swipes.verificationActions == directionalRules.map(\.id), "All twelve swipes dispatch their own scoped rule")
+        let tapRules = TrackpadGesture.chords.map { chord in
+            var rule = Rule(kind: .trackpad, action: .copy)
+            rule.padGesture = chord.doubleTap
+            return rule
+        }
+        let taps = engine(tapRules + [swipe])
+        for chord in TrackpadGesture.chords { taps.performTrackpad(.tap(chord.doubleTap)) }
+        try require(taps.verificationActions == tapRules.map(\.id), "Two-, three- and four-finger double taps use separate rules")
+        let loop = Shape.preset(.circle)
+        let drawingRules = [drawingRule] + [loop, Array(loop.reversed())].map { points in
+            var rule = Rule(kind: .trackpad, points: points, shapeName: ShapePreset.circle.rawValue, action: .copy)
+            rule.padGesture = .drawing
+            return rule
+        }
+        let drawingEngine = engine(drawingRules)
+        for rule in drawingRules { drawingEngine.performTrackpad(.twoFingerDrawing(rule.points)) }
+        try require(drawingEngine.verificationActions == drawingRules.map(\.id), "V and opposite circles dispatch distinct rules")
         pad.update(RuleIndex([swipe]), showTrail: false, frontmost: "test.browser", suspended: true)
         pad.performTrackpad(.swipe(.threeUp))
         try require(pad.verificationActions == [swipe.id, drawingRule.id], "Editor suspends trackpad actions")
@@ -596,6 +675,16 @@ final class EventEngine: @unchecked Sendable {
             try require(events.isEmpty, "Browser-only swipe stays inactive in Finder")
         }
 
+        var cut = drawingRule
+        cut.action = .cut
+        var cutEvents: [(CGEvent, pid_t?)] = []
+        let cutEngine = EventEngine(foregroundPID: { 53 }, postKey: { cutEvents.append(($0, $1)) })
+        cutEngine.update(RuleIndex([cut]), showTrail: false, frontmost: "test.editor", suspended: false, pid: 53)
+        cutEngine.performTrackpad(.twoFingerDrawing(Shape.preset(.v)))
+        cutEngine.actions.sync {}
+        try require(cutEvents.map { $0.0.type } == [.keyDown, .keyUp] && cutEvents.allSatisfy { event, pid in
+            pid == 53 && event.flags == .maskCommand && event.getIntegerValueField(.keyboardEventKeycode) == 7
+        }, "V sends Command-X to the editing application")
         var selected = swipe
         selected.id = UUID()
         selected.requiresTextSelection = true
@@ -614,6 +703,12 @@ final class EventEngine: @unchecked Sendable {
                                         dock: ["showMissionControlGestureEnabled": true, "showAppExposeGestureEnabled": false])
         try require(prefs.use(of: .threeUp) == .occupied(L10n.text("调度中心")) && prefs.use(of: .threeDown) == .free
                     && prefs.use(of: .fourLeft) == .free && prefs.use(of: .threeRight) == .unknown, "Directional system gesture conflicts")
+        try require(prefs.use(of: .fourDoubleTap) == .free, "Four-finger double tap is independent of system swipes")
+        let smartZoomOn = TrackpadPreferences(trackpad: ["TrackpadTwoFingerDoubleTapGesture": 1], dock: [:])
+        let smartZoomOff = TrackpadPreferences(trackpad: ["TrackpadTwoFingerDoubleTapGesture": 0], dock: [:])
+        try require(smartZoomOn.use(of: .twoDoubleTap) == .occupied(L10n.text("智能缩放")) &&
+                    smartZoomOff.use(of: .twoDoubleTap) == .free && prefs.use(of: .twoDoubleTap) == .unknown &&
+                    smartZoomOn.use(of: .twoLeft) == .free, "Two-finger double tap respects the current smart zoom setting")
         var partial = prefs.trackpad
         partial.removeValue(forKey: "TrackpadThreeFingerDrag")
         let missingDrag = TrackpadPreferences(trackpad: partial, dock: prefs.dock)

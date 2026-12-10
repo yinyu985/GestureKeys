@@ -63,7 +63,7 @@ public enum BABImport {
                         } else { skipped += 1; continue }
                     } else { skipped += 1; continue }
                     let note = (raw["Note"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    rule.name = !note.isEmpty ? note : (rule.action == .shortcut ? rule.actionDescription : rule.action.title)
+                    rule.name = note
                     guard rule.validationError == nil else { skipped += 1; continue }
                     rules.append(rule)
                 }

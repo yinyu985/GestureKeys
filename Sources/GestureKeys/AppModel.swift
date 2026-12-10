@@ -52,7 +52,10 @@ final class AppModel: ObservableObject {
                 if configuration.rules != oldValue.rules { ruleIndex = RuleIndex(configuration.rules) }
                 if configuration.iconLocation != oldValue.iconLocation { onIconLocationChanged?(configuration.iconLocation) }
                 if configuration.appearance != oldValue.appearance { Ink.apply(configuration.appearance) }
-                if !configuration.showTrail || configuration.trailStyle.effect != oldValue.trailStyle.effect { trail.hide() }
+                if !configuration.showTrail || configuration.trailStyle.effect != oldValue.trailStyle.effect {
+                    trail.hide()
+                    padTrail.hide()
+                }
                 if configuration.showTrail != oldValue.showTrail || configuration.trailStyle != oldValue.trailStyle || configuration.iconLocation != oldValue.iconLocation || configuration.appearance != oldValue.appearance {
                     diagnostics.record("settings.changed", ["trail": String(configuration.showTrail), "trail_width": String(configuration.trailStyle.width), "trail_effect": configuration.trailStyle.effect.rawValue, "icon": configuration.iconLocation.rawValue, "appearance": configuration.appearance.rawValue])
                 }
@@ -83,7 +86,7 @@ final class AppModel: ObservableObject {
     private var isShuttingDown = false
     private var sheetObservers: [NSObjectProtocol] = []
     private let engine = EventEngine()
-    private let pad = TrackpadInput()
+    let pad = TrackpadInput()
     @Published private(set) var padStatus = TrackpadInput.Status.idle
     @Published private(set) var padPreferences = TrackpadPreferences.read()
     @Published private(set) var padPreview = ""
@@ -104,6 +107,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var loginItemStatus: SMAppService.Status = .notRegistered
     var onIconLocationChanged: ((IconLocation) -> Void)?
     private let trail = TrailOverlay()
+    private let padTrail = TrailOverlay()
     private let nameHUD = RuleNameHUD()
     private var workspaceObserver: NSObjectProtocol?
     private var layoutObserver: NSObjectProtocol?
@@ -154,6 +158,7 @@ final class AppModel: ObservableObject {
             writable = false
             prompt = AppPrompt(title: L10n.text("无法读取配置"), detail: L10n.text("已保留原文件。可通过导入有效配置恢复。\n%1$@", "\(error.localizedDescription)"))
         }
+        pad.scrollGate = engine.trackpadScroll
         pad.onStroke = { [weak self] stroke in self?.handlePad(stroke) }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
@@ -174,7 +179,7 @@ final class AppModel: ObservableObject {
                 self.syncAutomaticMonitoring()
             } else {
                 self.monitorState = .idle
-                self.trail.hide(); self.nameHUD.hide()
+                self.trail.hide(); self.padTrail.hide(); self.nameHUD.hide()
                 if let error { self.monitorIssue = error; self.syncEngine() }
                 else { self.syncAutomaticMonitoring() }
             }
@@ -197,6 +202,14 @@ final class AppModel: ObservableObject {
             if !self.configuration.showTrail { self.trail.hide() }
             else if let points { self.trail.update(points, style: self.configuration.trailStyle) }
             else { self.trail.finish() }
+        }
+        pad.onTrail = { [weak self] update in
+            guard let self else { return }
+            switch update {
+            case .points(let points): self.padTrail.update(points, style: self.configuration.trailStyle)
+            case .finished: self.padTrail.finish()
+            case .cancelled: self.padTrail.hide()
+            }
         }
         workspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -223,7 +236,7 @@ final class AppModel: ObservableObject {
         appLanguage = language
     }
     var visibleRules: [Rule] {
-        if page == .trackpad { return configuration.rules.filter { $0.kind == .trackpad } }
+        if page == .trackpad { return RuleResolver.trackpadLibraryOrder(configuration.rules) }
         return RuleResolver.libraryOrder(configuration.rules, keyboard: page == .keyboard)
     }
     func routingReason(pid: pid_t) -> String {
@@ -247,10 +260,27 @@ final class AppModel: ObservableObject {
         if context != loggedContext { loggedContext = context; diagnostics.record("input.context", context) }
         let update = engine.update(ruleIndex, showTrail: configuration.showTrail, frontmost: foreground, suspended: suspended, pid: pid)
         if update.contextChanged { trail.hide(); pad.invalidate() }
-        pad.allowDrawing = previewRule.map { $0.padGesture == .drawing } ?? !update.rules.padShapes.isEmpty
+        pad.allowDrawing = !suspended && !update.rules.padShapes.isEmpty
+        if suspended {
+            if reason == "rule_editor", let preview = previewRule?.padGesture, TrackpadGesture.twoFingerSwipes.contains(preview) {
+                pad.twoFingerSwipes = [preview]
+            } else { pad.twoFingerSwipes = [] }
+        } else {
+            pad.twoFingerSwipes = TrackpadGesture.twoFingerSwipes.intersection(update.rules.padSwipes.keys)
+        }
         let wantsPad = previewRule != nil || (running && ruleIndex.hasTrackpadRules)
         if wantsPad && inputGranted && !sleeping && !isSmokeTest { pad.start() } else { pad.stop() }
         if padStatus != pad.status { padStatus = pad.status }
+        let canDraw = !suspended && update.rules.padShapes.contains(where: \.supportsTwoFingerDrawing)
+        let capturesPairs = !pad.twoFingerSwipes.isEmpty || canDraw
+        engine.trackpadScroll.configure(enabled: pad.status == .listening && running && capturesPairs)
+        if configuration.showTrail && running && !suspended && pad.status == .listening {
+            let bindings = Set(update.rules.padSwipes.keys).union(update.rules.selectionSwipes.keys)
+            let swipes = TrackpadGesture.chords.flatMap { $0.options.dropFirst() }
+            pad.configureTrail(swipes: Set(swipes.filter { bindings.contains($0) && canUsePadGesture($0) }), drawing: canDraw)
+        } else {
+            pad.configureTrail(swipes: [], drawing: false)
+        }
         let registrationChanged = update.contextChanged || running != hotKeysWereRunning
         guard registrationChanged || (retryRejected && !lastRejectedHotKeys.isEmpty) else { return }
         let scope = running && !suspended ? update.rules : .empty
@@ -289,7 +319,7 @@ final class AppModel: ObservableObject {
         if let hint = padDeviceHint { return hint }
         switch padPreferences.use(of: gesture) {
         case .occupied(let feature): return L10n.text("系统正在使用此手势（%1$@）。这条规则已暂停。", feature)
-        case .unknown where !confirmedPadGestures.contains(gesture.rawValue): return L10n.text("无法读全系统设置。确认前只预览。")
+        case .unknown where !confirmedPadGestures.contains(gesture.rawValue): return L10n.text("请确认系统手势设置后启用此手势。")
         default: return nil
         }
     }
@@ -308,32 +338,30 @@ final class AppModel: ObservableObject {
         previewRule = rule
         if previous?.id != rule?.id || previous?.padGesture != rule?.padGesture || previous?.points != rule?.points {
             padPreview = ""
+            if rule?.padGesture != .drawing { pad.editorCanvas = nil }
             pad.invalidate()
         }
         if rule != nil { refreshPadPreferences() }
         syncEngine()
     }
-    private func handlePad(_ stroke: TrackpadStroke) {
-        if let previewRule {
-            switch stroke {
-            case .swipe(let gesture): padPreview = gesture.title
-            case .drawing(let points):
-                let matched = Shape.recognize(points, rules: [previewRule])
-                if case .matched = matched { padPreview = previewRule.triggerDescription }
-                else { padPreview = L10n.text("轨迹未匹配") }
-            }
+    func handlePad(_ stroke: TrackpadStroke) {
+        if previewRule != nil, NSApp.isActive {
+            if let gesture = stroke.discreteGesture { padPreview = gesture.title }
             return
         }
         guard running, !sleeping else { return }
-        if case .swipe(let gesture) = stroke {
+        if let gesture = stroke.discreteGesture {
             refreshPadPreferences()
-            switch padPreferences.use(of: gesture) {
-            case .occupied: return
-            case .unknown where !confirmedPadGestures.contains(gesture.rawValue): return
-            default: break
-            }
+            guard canUsePadGesture(gesture) else { return }
         }
         engine.performTrackpad(stroke)
+    }
+    private func canUsePadGesture(_ gesture: TrackpadGesture) -> Bool {
+        switch padPreferences.use(of: gesture) {
+        case .free: return true
+        case .occupied: return false
+        case .unknown: return confirmedPadGestures.contains(gesture.rawValue)
+        }
     }
     private func refreshLoginItem() {
         guard !isSmokeTest else { return }
@@ -408,7 +436,7 @@ final class AppModel: ObservableObject {
         editor = RuleDraft(rule: rule, isNew: false)
     }
     func confirmDelete(_ rule: Rule) {
-        prompt = AppPrompt(title: L10n.text("删除规则？"), detail: rule.name, confirmTitle: L10n.text("删除"), destructive: true) { [weak self] in
+        prompt = AppPrompt(title: L10n.text("删除规则？"), detail: rule.displayName, confirmTitle: L10n.text("删除"), destructive: true) { [weak self] in
             guard let self else { return }
             var updated = self.configuration; updated.rules.removeAll { $0.id == rule.id }
             do { try self.persist(updated); self.configuration = updated; diagnostics.record("rule.deleted", diagnosticRule(rule)) }
@@ -416,12 +444,13 @@ final class AppModel: ObservableObject {
         }
     }
     func duplicate(_ original: Rule) {
-        var rule = original; rule.id = UUID(); rule.name = L10n.text("%1$@ 副本", original.name); rule.enabled = false
+        var rule = original; rule.id = UUID(); rule.enabled = false
         diagnostics.record("rule.duplicate_opened", diagnosticRule(rule).merging(["source_rule": original.id.uuidString]) { _, new in new })
         editor = RuleDraft(rule: rule, isNew: true)
     }
     func commit(_ draft: Rule, isNew: Bool, operation: String? = nil) -> String? {
-        let rule = draft.withoutUnusedActionFields
+        var rule = draft.withoutUnusedActionFields
+        if isNew && rule.enabled && rule.showsName == nil && !rule.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { rule.showsName = true }
         let facts = diagnosticRule(rule)
         if let error = rule.validationError { diagnostics.record("rule.validation_failed", facts.merging(["reason": error]) { _, new in new }); return error }
         var updated = configuration
@@ -430,7 +459,7 @@ final class AppModel: ObservableObject {
         else { diagnostics.record("rule.not_found", facts); return L10n.text("找不到这条规则。") }
         if let conflict = updated.rules.first(where: { $0.id != rule.id && $0.enabled && rule.enabled && $0.validationError == nil && $0.bundleID == rule.bundleID && RuleResolver.sameTrigger($0, rule) }) {
             diagnostics.record("rule.conflict", facts.merging(["other_rule": conflict.id.uuidString]) { _, new in new })
-            return L10n.text("与「%1$@」使用相同的触发方式。", "\(conflict.name)")
+            return L10n.text("与「%1$@」使用相同的触发方式。", "\(conflict.displayName)")
         }
         do { try persist(updated) } catch {
             diagnostics.record("rule.save_failed", facts.merging(diagnosticError(error)) { _, new in new }); return L10n.text("保存失败：%1$@", "\(error.localizedDescription)")

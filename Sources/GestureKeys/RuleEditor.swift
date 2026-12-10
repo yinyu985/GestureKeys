@@ -115,15 +115,43 @@ private struct TrailPresetPicker: View {
         let columnWidth: CGFloat = 196
         let columns = Array(repeating: GridItem(.fixed(columnWidth), spacing: 1), count: 2)
         ChoiceButton(title: selection?.title ?? placeholder, width: 176, expanded: $expanded) {
-            LazyVGrid(columns: columns, spacing: 1) {
-                ForEach(TrailPresetOption.options, id: \.self) { option in
-                    PopupRow(title: option.title, trail: option.points, selected: selection == option) {
-                        selection = option
-                        expanded = false
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 1) {
+                    ForEach(TrailPresetOption.options, id: \.self) { option in
+                        PopupRow(title: option.title, trail: option.points, selected: selection == option) {
+                            selection = option
+                            expanded = false
+                        }
                     }
                 }
-            }.popupSurface(width: 2 * columnWidth + 11)
+            }.frame(maxHeight: 350).scrollIndicators(.never).popupSurface(width: 2 * columnWidth + 11)
         }
+    }
+}
+
+private struct TrackpadGesturePicker: View {
+    @Binding var selection: TrackpadGesture
+    let width: CGFloat
+    @State private var expanded = false
+
+    var body: some View {
+        ChoiceButton(title: selection.title, width: width, expanded: $expanded) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .top, spacing: 1) {
+                    ForEach(TrackpadGesture.chords, id: \.doubleTap) { chord in
+                        VStack(spacing: 1) {
+                            ForEach(chord.options, id: \.self) { row($0) }
+                        }
+                    }
+                }
+                DividerLine()
+                row(.drawing)
+            }.popupSurface(width: 516)
+        }
+    }
+
+    private func row(_ gesture: TrackpadGesture) -> some View {
+        PopupRow(title: gesture.title, selected: selection == gesture) { selection = gesture; expanded = false }
     }
 }
 
@@ -238,8 +266,7 @@ struct RuleEditor: View {
     private var halfWidth: CGFloat { (controlWidth - controlGap) / 2 }
     init(model: AppModel, draft: RuleDraft) {
         self.model = model; isNew = draft.isNew
-        var localRule = draft.rule; localRule.name = localRule.displayName
-        _rule = State(initialValue: localRule)
+        _rule = State(initialValue: draft.rule)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -252,9 +279,9 @@ struct RuleEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     Surface(verticalInset: 5) {
-                        EditorField(label: L10n.text("规则名称")) {
-                            TextField(L10n.text("输入名称"), text: $rule.name).textFieldStyle(.plain).font(.system(size: 12))
-                                .accessibilityLabel(L10n.text("规则名称")).padding(.horizontal, 8).frame(width: controlWidth, height: 27)
+                        EditorField(label: L10n.text("备注")) {
+                            TextField(L10n.text("选填，触发时显示"), text: $rule.name).textFieldStyle(.plain).font(.system(size: 12))
+                                .accessibilityLabel(L10n.text("备注")).padding(.horizontal, 8).frame(width: controlWidth, height: 27)
                                 .background(Ink.base, in: RoundedRectangle(cornerRadius: 5))
                                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Ink.border))
                         }
@@ -263,12 +290,9 @@ struct RuleEditor: View {
                             if rule.kind == .keyboard {
                                 ShortcutRecorder(shortcut: $rule.triggerKey).frame(width: controlWidth, height: 27)
                             } else if rule.kind == .trackpad {
-                                ChoiceMenu(selection: Binding(get: { rule.padGesture ?? .threeUp }, set: { gesture in
+                                TrackpadGesturePicker(selection: Binding(get: { rule.padGesture ?? .threeUp }, set: { gesture in
                                     rule.padGesture = gesture
-                                    if gesture == .drawing && rule.points.isEmpty {
-                                        rule.points = Shape.preset(.v); rule.shapeName = ShapePreset.v.rawValue
-                                    }
-                                }), options: TrackpadGesture.allCases, width: controlWidth) { $0.title }
+                                }), width: controlWidth)
                             } else {
                                 HStack(spacing: controlGap) {
                                     ChoiceMenu(selection: $rule.mouseButton, options: Array(1...7), width: halfWidth, title: Rule.buttonName)
@@ -315,7 +339,7 @@ struct RuleEditor: View {
                         } else if rule.action == .openFileOrFolder {
                             DividerLine().padding(.vertical, 3)
                             EditorField(label: L10n.text("打开")) {
-                                Button(rule.locationToOpen == nil ? L10n.text("选择文件或文件夹") : rule.actionDescription) {
+                                Button(rule.locationToOpen == nil ? L10n.text("选择文件或文件夹") : (rule.actionTarget ?? rule.action.title)) {
                                     model.chooseFileOrFolder { rule.fileOrFolderPath = $0.path }
                                 }.lineLimit(1).buttonStyle(QuietButton(width: controlWidth))
                             }
@@ -342,8 +366,9 @@ struct RuleEditor: View {
                 }
                 HStack(spacing: 8) {
                     if rule.kind == .trackpad {
-                        Text(model.padPreview.isEmpty ? L10n.text("试做手势 · 仅预览") : L10n.text("识别到：%1$@", model.padPreview))
-                            .font(.system(size: 11)).foregroundStyle(Ink.secondary)
+                        if !model.padPreview.isEmpty {
+                            Text(L10n.text("识别到：%1$@", model.padPreview)).font(.system(size: 11)).foregroundStyle(Ink.secondary)
+                        }
                     } else {
                         EditorInputReadout(style: model.configuration.trailStyle).frame(width: 216, height: 20)
                     }
@@ -363,7 +388,7 @@ struct RuleEditor: View {
     }
     private var editorHeight: CGFloat {
         let extended = [.shortcut, .openApplication, .openLink, .openFileOrFolder].contains(rule.action)
-        let padHeight: CGFloat = rule.kind == .trackpad ? (rule.padGesture == .drawing ? 42 : 112) : 0
+        let padHeight: CGFloat = rule.kind == .trackpad ? (rule.padGesture == .drawing ? 54 : 64) : 0
         return 268 + padHeight + (showsTrack ? 218 : 0) + (extended ? 35 : 0) + (issue != nil || hint != nil ? 48 : 0)
     }
     private var showsTrack: Bool { (rule.kind == .gesture && rule.mouseButton > 0) || (rule.kind == .trackpad && rule.padGesture == .drawing) }
@@ -372,10 +397,11 @@ struct RuleEditor: View {
             if let deviceHint = model.padDeviceHint { Text(deviceHint) }
             if let gesture = rule.padGesture {
                 if gesture == .drawing {
-                    Text(L10n.text("单指在触控板顶部停留半秒，再画出轨迹并抬指。"))
+                    Text(L10n.text("移入空画板，抬指，再并拢双指画一笔。重画请先点「清空」。\n使用时，两指并拢轻触画曲线，全部抬起后执行。"))
                 } else {
-                    Toggle(L10n.text("仅在选中文字时触发"), isOn: Binding(
-                        get: { rule.isSelectionSwipe }, set: { rule.requiresTextSelection = $0 ? true : nil }))
+                    if TrackpadGesture.twoFingerSwipes.contains(gesture) {
+                        Text(L10n.text("并拢两指直滑，抬指触发。分开两指可直接滚动。"))
+                    }
                     switch model.padPreferences.use(of: gesture) {
                     case .occupied(let feature):
                         Text(L10n.text("系统正在使用此手势（%1$@）。这条规则已暂停。", feature))
@@ -384,10 +410,10 @@ struct RuleEditor: View {
                             get: { model.confirmedPadGestures.contains(gesture.rawValue) },
                             set: { model.confirmPadGesture(gesture, confirmed: $0) }))
                         if !model.confirmedPadGestures.contains(gesture.rawValue) {
-                            Text(L10n.text("无法读全系统设置。确认前只预览。"))
+                            Text(L10n.text("请确认系统手势设置后启用此手势。"))
                         }
                     case .free:
-                        Text(L10n.text("请试做一次，确认系统没有同时响应。"))
+                        EmptyView()
                     }
                     Button(L10n.text("打开触控板设置")) {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.Trackpad-Settings.extension") {
@@ -440,11 +466,12 @@ struct RuleEditor: View {
                     diagnostics.record("rule.gesture_cleared", ["rule": rule.id.uuidString])
                 }.buttonStyle(QuietButton()).disabled(rule.points.isEmpty)
             }
-            StrokeCanvas(points: rule.points, preset: ShapePreset(rawValue: rule.shapeName), style: model.configuration.trailStyle) { points in
+            StrokeCanvas(points: rule.points, preset: ShapePreset(rawValue: rule.shapeName), style: model.configuration.trailStyle,
+                         trackpadInput: rule.kind == .trackpad ? model.pad : nil) { points in
                 rule.points = points; rule.shapeName = ""
                 diagnostics.record("rule.gesture_drawn", ["rule": rule.id.uuidString, "point_count": String(points.count)])
             }.frame(height: 178).clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.border))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Ink.border).allowsHitTesting(false))
         }
     }
     private func save() {

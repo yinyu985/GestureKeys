@@ -65,7 +65,7 @@ with open(sys.argv[1], 'wb') as f:
         'CFBundleDisplayName': 'GestureKeys',
         'CFBundlePackageType': 'APPL',
         'CFBundleShortVersionString': '0.8.0',
-        'CFBundleVersion': '33',
+        'CFBundleVersion': '44',
         'CFBundleDevelopmentRegion': 'zh-Hans',
         'CFBundleIconFile': 'GestureKeys-B2.icns',
         'LSMinimumSystemVersion': '13.0',

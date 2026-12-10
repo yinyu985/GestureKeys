@@ -6,36 +6,74 @@ import TrackpadBridge
 @MainActor
 final class TrackpadInput {
     enum Status { case idle, listening, noDevice, unsupported }
+    enum TrailUpdate { case points([StrokePoint]), finished, cancelled }
     private(set) var status = Status.idle
     private var generation = 0
     private var session = TrackpadSession()
     private var epoch: UInt64 = 0
     private var changedAt = ProcessInfo.processInfo.systemUptime
+    var hasActiveTouch: Bool { !session.isIdle }
+    var scrollGate: TrackpadScrollGate?
+    private var contactID: Double?
     var allowDrawing = false
+    var twoFingerSwipes = Set<TrackpadGesture>()
     var onStroke: ((TrackpadStroke) -> Void)?
+    var onTrail: ((TrailUpdate) -> Void)?
+    private var trailSwipes = Set<TrackpadGesture>()
+    private var showsDrawingTrail = false
+    private var trailPointer: NSPoint?
+    private var trailProjection: (origin: StrokePoint, scale: Double)?
+    private var lastTrailFrame: (time: Double, count: Int)?
 
-    func invalidate() {
+    weak var editorCanvas: StrokeCanvasView?
+    private weak var recordingCanvas: StrokeCanvasView?
+    func isRecording(on canvas: StrokeCanvasView) -> Bool { recordingCanvas === canvas }
+    private var rejectionTimes: [TrackpadSession.DrawingRejection: TimeInterval] = [:]
+
+    func invalidate(newDevice: Bool = false) {
+        scrollGate?.invalidate(newDevice: newDevice)
+        recordingCanvas?.clearTrackpadInk()
+        recordingCanvas = nil
+        trailPointer = nil
+        endTrail(.cancelled)
         epoch &+= 1
         changedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    func configureTrail(swipes: Set<TrackpadGesture>, drawing: Bool) {
+        guard swipes != trailSwipes || drawing != showsDrawingTrail else { return }
+        trailSwipes = swipes
+        showsDrawingTrail = drawing
+        endTrail(.cancelled)
     }
 
     func start() {
         guard status == .idle else { return }
         let token = generation
+        // The C bridge serializes callbacks. Sample the pointer at touchdown, before the
+        // main queue can see a later pointer position inside the canvas.
+        var deviceContactID: Double?
+        var previousCount = 0
+        let scroll = scrollGate
         let result = GKStartTrackpad { [weak self] buffer, count, time, aspectRatio in
             let touches = UnsafeBufferPointer(start: buffer, count: Int(count)).map {
                 TrackpadContact(Int($0.id), Double($0.x), Double($0.y))
             }
+            let touchdownPointer = count > 0 && deviceContactID == nil ? NSEvent.mouseLocation : nil
+            if deviceContactID == nil, count > 0 { deviceContactID = time }
+            if let id = deviceContactID, previousCount < 2, count == 2 {
+                if TrackpadSession.fingersAreClose(touches, aspectRatio: aspectRatio) { scroll?.begin(id) }
+                else { scroll?.beginScroll(id) }
+            }
+            previousCount = Int(count)
+            if count == 0 { deviceContactID = nil }
             let arrived = ProcessInfo.processInfo.systemUptime
             let pressed = CGEventSource.buttonState(.combinedSessionState, button: .left)
                 || CGEventSource.buttonState(.combinedSessionState, button: .right)
             DispatchQueue.main.async {
                 guard let self, self.generation == token, self.status == .listening else { return }
                 let stale = arrived < self.changedAt || ProcessInfo.processInfo.systemUptime - arrived > 0.3
-                if let stroke = self.session.update(touches, time: time, context: self.epoch,
-                                                    allowDrawing: self.allowDrawing, pressed: pressed || stale, aspectRatio: aspectRatio) {
-                    self.onStroke?(stroke)
-                }
+                self.receive(touches, time: time, pressed: pressed || stale, aspectRatio: aspectRatio, pointer: touchdownPointer)
             }
         }
         switch result {
@@ -46,13 +84,99 @@ final class TrackpadInput {
         diagnostics.record("trackpad.source", ["status": String(describing: status)])
     }
 
+    func receive(_ touches: [TrackpadContact], time: Double, pressed: Bool, aspectRatio: Double, pointer: NSPoint?) {
+        if session.isIdle, !touches.isEmpty {
+            contactID = time
+            trailPointer = pointer
+        }
+        let wasPair = session.isDrawingWithPair
+        let curvedPair = touches.isEmpty && session.shouldConsumePairScroll
+        if session.isIdle, (1...2).contains(touches.count), let pointer, let canvas = editorCanvas {
+            let inside = canvas.canStartTrackpadDrawing(at: pointer)
+            recordingCanvas = inside ? canvas : nil
+            canvas.noteScrollOrigin(onCanvas: inside)
+        }
+        let canvas = recordingCanvas
+        let stroke = session.update(touches, time: time, context: epoch, allowDrawing: allowDrawing,
+                                    pressed: pressed, aspectRatio: aspectRatio, doubleTapInterval: NSEvent.doubleClickInterval,
+                                    recordOnCanvas: canvas != nil, twoFingerSwipes: twoFingerSwipes,
+                                    recordSwipeTrail: canvas == nil && !trailSwipes.isEmpty)
+        let boundSwipe = stroke?.discreteGesture.map { twoFingerSwipes.contains($0) } ?? false
+        var deliverStroke = true
+        if let id = contactID {
+            if session.isDrawingWithPair && !wasPair, canvas == nil {
+                scrollGate?.begin(id)
+            } else if touches.isEmpty || touches.count > 2 {
+                deliverStroke = scrollGate?.finish(id, consumeScroll: canvas != nil || (allowDrawing && curvedPair) || boundSwipe) ?? true
+            }
+        }
+        if let canvas {
+            switch stroke {
+            case .twoFingerDrawing(let points):
+                canvas.finishTrackpadDrawing(points, aspectRatio: aspectRatio)
+            default:
+                canvas.showTrackpadDrawing(session.drawingPoints, aspectRatio: aspectRatio)
+            }
+        }
+        if let reason = session.lastDrawingRejection {
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - (rejectionTimes[reason] ?? -.infinity) >= 30 {
+                diagnostics.record("trackpad.drawing_ignored", ["reason": reason.rawValue])
+                rejectionTimes[reason] = now
+            }
+        }
+        if touches.isEmpty {
+            canvas?.noteScrollOrigin(onCanvas: true)
+            recordingCanvas = nil
+            contactID = nil
+            trailPointer = nil
+            if trailProjection != nil { endTrail(deliverStroke && stroke != nil ? .finished : .cancelled) }
+        } else if canvas == nil, let trailPointer, showsDrawingTrail || !trailSwipes.isEmpty {
+            let canDraw = !session.isDrawingWithPair || contactID.map { scrollGate?.holdsScroll(for: $0) ?? true } == true
+            let points = canDraw ? session.trailPoints(swipes: trailSwipes, allowDrawing: showsDrawingTrail) : []
+            showTrail(points, at: trailPointer, aspectRatio: aspectRatio, time: time)
+        }
+        if let stroke, canvas == nil, deliverStroke || (stroke.discreteGesture != nil && !boundSwipe) { onStroke?(stroke) }
+    }
+
+    private func showTrail(_ points: [StrokePoint], at pointer: NSPoint, aspectRatio: Double, time: Double) {
+        guard points.count > 1, let start = points.first else {
+            if trailProjection != nil { endTrail(.cancelled) }
+            return
+        }
+        if let frame = lastTrailFrame, frame.count == points.count || time - frame.time < 1 / 60.0 { return }
+        if trailProjection == nil {
+            guard let main = NSScreen.screens.first else { return }
+            let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? main
+            let frame = screen.frame.insetBy(dx: 18, dy: 18)
+            let top = main.frame.maxY - frame.maxY
+            let width = 100 * ((0.8...2.5).contains(aspectRatio) ? aspectRatio : 1)
+            let scale = min(4, frame.width / width, frame.height / 100)
+            // Keep the whole drawing area on the pointer's screen without shifting live ink.
+            let x = max(frame.minX, min(frame.maxX - width * scale, pointer.x - start.x * scale))
+            let y = max(top, min(top + frame.height - 100 * scale, main.frame.maxY - pointer.y - start.y * scale))
+            trailProjection = (StrokePoint(x, y), scale)
+        }
+        guard let projection = trailProjection else { return }
+        lastTrailFrame = (time, points.count)
+        onTrail?(.points(points.map {
+            StrokePoint(projection.origin.x + $0.x * projection.scale, projection.origin.y + $0.y * projection.scale)
+        }))
+    }
+
+    private func endTrail(_ update: TrailUpdate) {
+        trailProjection = nil
+        lastTrailFrame = nil
+        onTrail?(update)
+    }
+
     func stop() {
         guard status != .idle else { return }
         generation += 1
         GKStopTrackpad()
         status = .idle
         session = TrackpadSession()
-        invalidate()
+        invalidate(newDevice: true)
     }
 }
 
@@ -60,9 +184,10 @@ final class TrackpadInput {
 struct TrackpadPreferences: Equatable {
     let trackpad: [String: Int]
     let dock: [String: Bool]
+    var zoomEnabled: Bool? = nil
 
     static func read() -> Self {
-        let axes = ["TrackpadThreeFingerDrag", "TrackpadThreeFingerHorizSwipeGesture", "TrackpadThreeFingerVertSwipeGesture",
+        let axes = ["TrackpadTwoFingerDoubleTapGesture", "TrackpadThreeFingerTapGesture", "TrackpadThreeFingerDrag", "TrackpadThreeFingerHorizSwipeGesture", "TrackpadThreeFingerVertSwipeGesture",
                     "TrackpadFourFingerHorizSwipeGesture", "TrackpadFourFingerVertSwipeGesture"]
         let flags = ["showMissionControlGestureEnabled", "showAppExposeGestureEnabled"]
         func numbers(_ keys: [String], domain: String) -> [String: Int] {
@@ -74,14 +199,29 @@ struct TrackpadPreferences: Equatable {
             }
             return result
         }
+        let zoom = GKTrackpadZoomEnabled()
         return Self(trackpad: numbers(axes, domain: "com.apple.AppleMultitouchTrackpad"),
-                    dock: numbers(flags, domain: "com.apple.dock").mapValues { $0 != 0 })
+                    dock: numbers(flags, domain: "com.apple.dock").mapValues { $0 != 0 },
+                    zoomEnabled: zoom < 0 ? nil : zoom != 0)
     }
 
     enum Use: Equatable { case occupied(String), unknown, free }
 
     func use(of gesture: TrackpadGesture) -> Use {
         guard gesture != .drawing else { return .free }
+        if TrackpadGesture.twoFingerSwipes.contains(gesture) { return .free }
+        if gesture == .twoDoubleTap {
+            guard let zoom = trackpad["TrackpadTwoFingerDoubleTapGesture"] else { return .unknown }
+            return zoom == 0 ? .free : .occupied(L10n.text("智能缩放"))
+        }
+        if gesture == .fourDoubleTap { return .free }
+        if gesture == .threeDoubleTap {
+            if let lookup = trackpad["TrackpadThreeFingerTapGesture"], lookup != 0 {
+                return .occupied(L10n.text("三指轻点查询"))
+            }
+            if zoomEnabled == true { return .occupied(L10n.text("辅助功能缩放")) }
+            return trackpad["TrackpadThreeFingerTapGesture"] == 0 && zoomEnabled == false ? .free : .unknown
+        }
         let prefix: String
         switch gesture {
         case .threeLeft, .threeRight, .threeUp, .threeDown: prefix = "TrackpadThreeFinger"

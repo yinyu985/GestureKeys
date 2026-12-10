@@ -4,6 +4,7 @@ public enum ShapePreset: String, CaseIterable, Identifiable {
     case upRight = "↗", upLeft = "↖", right = "→", left = "←", up = "↑", down = "↓"
     case downLeft = "↙", downRight = "↘"
     case upThenRight = "┌", upThenLeft = "┐", rightThenDown = "→↓", leftThenDown = "←↓"
+    case downThenLeft = "↓←", leftThenUp = "←↑", rightThenUp = "→↑"
     case check = "✓", caret = "∧", circle = "O"
     case v = "V", c = "C", l = "L", b = "B", w = "W"
     case two = "2", six = "6", seven = "7", less = "<", greater = ">"
@@ -16,7 +17,9 @@ public enum ShapePreset: String, CaseIterable, Identifiable {
         .downLeft, .downRight,
         .circle, // The picker shows both directions in this row.
         .upThenLeft, .upThenRight,
-        .leftThenDown, .rightThenDown,
+        .downThenLeft, .l,
+        .leftThenUp, .leftThenDown,
+        .rightThenUp, .rightThenDown,
         .v, .caret,
         .two, .six,
         .less, .greater,
@@ -32,6 +35,10 @@ public enum ShapePreset: String, CaseIterable, Identifiable {
         case .downRight: return L10n.text("从左上到右下")
         case .upThenRight: return L10n.text("先上后右 ┌")
         case .upThenLeft: return L10n.text("先上后左 ┐")
+        case .downThenLeft: return L10n.text("先下后左 ┘")
+        case .l: return L10n.text("先下后右 └")
+        case .leftThenUp: return L10n.text("先左后上 └")
+        case .rightThenUp: return L10n.text("先右后上 ┘")
         case .rightThenDown: return L10n.text("先右后下 ┐")
         case .leftThenDown: return L10n.text("先左后下 ┌")
         case .check: return L10n.text("对勾 ✓")
@@ -64,6 +71,9 @@ public enum Shape {
         case .rightThenDown: return [StrokePoint(0, 0), StrokePoint(100, 0), StrokePoint(100, 100)]
         case .leftThenDown: return [StrokePoint(100, 0), StrokePoint(0, 0), StrokePoint(0, 100)]
         case .upThenLeft: return [StrokePoint(100, 100), StrokePoint(100, 0), StrokePoint(0, 0)]
+        case .downThenLeft: return [StrokePoint(100, 0), StrokePoint(100, 100), StrokePoint(0, 100)]
+        case .leftThenUp: return [StrokePoint(100, 100), StrokePoint(0, 100), StrokePoint(0, 0)]
+        case .rightThenUp: return [StrokePoint(0, 100), StrokePoint(100, 100), StrokePoint(100, 0)]
         case .check: return [StrokePoint(0, 66), StrokePoint(26, 100), StrokePoint(100, 0)]
         case .caret: return [StrokePoint(0, 100), StrokePoint(50, 0), StrokePoint(100, 100)]
         case .circle: return (0...48).map { i in
@@ -103,7 +113,18 @@ public enum Shape {
         }
     }
 
-    public static func normalize(_ input: [StrokePoint], count: Int = 64) -> [StrokePoint]? {
+    /// Reject straight scrolls, including a scroll that doubles back along the same line.
+    static func hasPronouncedBend(_ points: [StrokePoint], ratio: Double = 0.25, minimum: Double = 0) -> Bool {
+        guard let start = points.first,
+              let far = points.max(by: { start.distance(to: $0) < start.distance(to: $1) }) else { return false }
+        let dx = far.x - start.x, dy = far.y - start.y
+        let span = hypot(dx, dy)
+        guard span > 0 else { return false }
+        let threshold = max(minimum, ratio * span) * span
+        return points.contains { abs(dx * ($0.y - start.y) - dy * ($0.x - start.x)) > threshold }
+    }
+
+    public static func normalize(_ input: [StrokePoint], count: Int = 64, minimumLength: Double = 12) -> [StrokePoint]? {
         guard input.count >= 2, input.count <= 4096, count >= 2,
               input.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { return nil }
         var points: [StrokePoint] = [input[0]]
@@ -111,7 +132,7 @@ public enum Shape {
         guard points.count > 1 else { return nil }
         var cumulative = [0.0]
         for i in 1..<points.count { cumulative.append(cumulative.last! + points[i - 1].distance(to: points[i])) }
-        guard let length = cumulative.last, length >= 12 else { return nil }
+        guard let length = cumulative.last, length >= minimumLength, length > 0 else { return nil }
         var samples: [StrokePoint] = []
         var segment = 1
         for i in 0..<count {
@@ -210,14 +231,78 @@ public enum Shape {
         case noMatch
     }
 
+    private static let standardC = normalize(preset(.c))!
+    private static let reverseC = Array(standardC.reversed())
+
+    /// Trim by arc length (normalized paths are uniformly sampled). The remaining
+    /// arc is centered and scaled again so a wider opening can match the same C.
+    private static func openCVariants(rule: Rule, normalized: [StrokePoint]) -> [[StrokePoint]] {
+        guard rule.kind == .trackpad, rule.padGesture == .drawing,
+              rule.shapeName == ShapePreset.c.rawValue ||
+              (rule.shapeName.isEmpty && min(distance(normalized, standardC), distance(normalized, reverseC)) < 0.19
+               && !fitsSingleCorner(normalized)) else { return [] }
+        let source = normalized.map { StrokePoint($0.x * 100, $0.y * 100) }
+        var variants: [[StrokePoint]] = []
+        for leading in [0, 8, 16, 22] {
+            for trailing in [0, 8, 16, 22] where (1...24).contains(leading + trailing) {
+                if let variant = normalize(Array(source[leading..<(source.count - trailing)])) { variants.append(variant) }
+            }
+        }
+        return variants
+    }
+
+    /// A chevron has two straight legs meeting at its farthest point from the chord.
+    /// A handwritten arc can contain a sharp turn and still have curvature along its legs.
+    private static func fitsSingleCorner(_ points: [StrokePoint]) -> Bool {
+        func offset(_ p: StrokePoint, from a: StrokePoint, to b: StrokePoint) -> Double {
+            ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / max(a.distance(to: b), 0.0001)
+        }
+        let start = points[0], end = points[points.count - 1]
+        let widths = points.map { abs(offset($0, from: start, to: end)) }
+        guard let pivot = widths.indices.max(by: { widths[$0] < widths[$1] }), widths[pivot] > 0.035 else { return true }
+        let corner = points[pivot]
+        let error = points.indices.reduce(0.0) { sum, i in
+            let d = i <= pivot ? offset(points[i], from: start, to: corner) : offset(points[i], from: corner, to: end)
+            return sum + d * d
+        }
+        return sqrt(error / Double(points.count)) < min(0.04, widths[pivot] * 0.105)
+    }
+
+    /// A rough C still bows to the left and turns over several parts of the stroke.
+    /// Measure the bow relative to the endpoints so width, tilt and missing tips have less impact.
+    private static func openCScore(_ points: ArraySlice<StrokePoint>) -> Double? {
+        let start = points.first!, end = points.last!
+        let dx = end.x - start.x, dy = end.y - start.y, chord = hypot(dx, dy)
+        guard chord > 0.14, abs(dy) >= 0.42 * chord else { return nil }
+        let direction = dy > 0 ? 1.0 : -1.0
+        let chordSquared = chord * chord
+        let bow = points.map { (dx * ($0.y - start.y) - dy * ($0.x - start.x)) * direction / chordSquared }
+        guard let deepest = bow.max(), deepest >= 0.083,
+              bow.filter({ $0 < -0.11 }).count <= points.count / 8 else { return nil }
+
+        let anchors = (0...8).map { points[points.startIndex + $0 * (points.count - 1) / 8] }
+        let segments = zip(anchors, anchors.dropFirst()).map { StrokePoint($1.x - $0.x, $1.y - $0.y) }
+        let turns = zip(segments, segments.dropFirst()).map { a, b in
+            -direction * atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y)
+        }
+        let forwardTurn = turns.reduce(0.0) { $0 + max(0, $1) }
+        let backTurn = turns.reduce(0.0) { $0 + max(0, -$1) }
+        guard forwardTurn - backTurn >= 0.45, backTurn <= 0.78 * forwardTurn else { return nil }
+        return 0.17 + max(0, 0.18 - deepest) * 0.20
+    }
+
     public struct Template: Sendable {
         public let rule: Rule
         let normalized: [StrokePoint]
         let circleDirection: CircleDirection?
+        fileprivate let openArcs: [[StrokePoint]]
+        public let supportsTwoFingerDrawing: Bool
 
         init(rule: Rule, normalized: [StrokePoint]) {
             self.rule = rule
             self.normalized = normalized
+            openArcs = Shape.openCVariants(rule: rule, normalized: normalized)
+            supportsTwoFingerDrawing = rule.kind == .trackpad && (!openArcs.isEmpty || Shape.hasPronouncedBend(normalized))
             circleDirection = rule.shapeName == ShapePreset.circle.rawValue ? Shape.loopDirection(normalized) : nil
         }
     }
@@ -247,7 +332,7 @@ public enum Shape {
         switch ShapePreset(rawValue: rule.shapeName) {
         case .v, .caret:
             return [template, Template(rule: rule, normalized: Array(normalized.reversed()))]
-        case .upThenLeft, .upThenRight, .leftThenDown, .rightThenDown:
+        case .upThenLeft, .upThenRight, .downThenLeft, .l, .leftThenDown, .rightThenDown, .leftThenUp, .rightThenUp:
             // A right angle can have unequal legs. Keep their order and directions.
             return [template] + [0.55, 1.8].compactMap { widthScale in
                 let points = rule.points.map { StrokePoint($0.x * widthScale, $0.y) }
@@ -267,7 +352,8 @@ public enum Shape {
 
     public static func recognize(_ points: [StrokePoint], templates: [Template]) -> Recognition {
         guard !templates.isEmpty else { return Recognition(match: .noMatch, candidates: [], failure: .noTemplates) }
-        guard let candidate = normalize(points), let start = candidate.first, let end = candidate.last else {
+        let minimumLength = templates.allSatisfy { $0.rule.kind == .trackpad } ? 6.0 : 12.0
+        guard let candidate = normalize(points, minimumLength: minimumLength), let start = candidate.first, let end = candidate.last else {
             return Recognition(match: .noMatch, candidates: [], failure: .invalidStroke)
         }
         let dx = end.x - start.x, dy = end.y - start.y
@@ -283,17 +369,23 @@ public enum Shape {
         let isCircle = circleDirection.map { direction in
             circleDistance(candidate, direction == .clockwise ? clockwiseCircle : counterclockwiseCircle) < matchCutoff
         } ?? false
+        let hasC = templates.contains { !$0.openArcs.isEmpty }
+        // A nearly closed C may pass the circle test. It still has a visible gap on the right.
+        let openRight = chord > 0.14 && min(start.x, end.x) - leftmost > 0.60 * (rightmost - leftmost)
+        let canMatchC = hasC && (!isCircle || openRight) && !fitsSingleCorner(candidate)
+        let relaxedC = canMatchC ? (openCScore(candidate[...]) ?? openCScore(candidate.dropFirst(4).dropLast(4))) : nil
+        let reversedC = canMatchC ? Array(candidate.reversed()) : []
 
         var seen = Set<UUID>()
         let ranked = templates.indices.compactMap { index -> (index: Int, score: Double)? in
             let template = templates[index]
             let preset = ShapePreset(rawValue: template.rule.shapeName)
             // An unbound circle must not become an unrelated preset. Keep explicit freehand bindings eligible.
-            if isCircle, let preset, preset != .circle { return nil }
+            if isCircle, let preset, preset != .circle, template.openArcs.isEmpty { return nil }
             switch preset {
             case .up, .down, .left, .right, .upLeft, .upRight, .downLeft, .downRight:
                 guard isStraight else { return nil }
-            case .upThenLeft, .upThenRight, .leftThenDown, .rightThenDown:
+            case .upThenLeft, .upThenRight, .downThenLeft, .l, .leftThenDown, .rightThenDown, .leftThenUp, .rightThenUp:
                 guard !isStraight else { return nil }
             case .greater:
                 guard rightReturn >= 0.5 * (rightmost - min(start.x, end.x)), rightReturn >= 0.25 * abs(dy) else { return nil }
@@ -304,7 +396,19 @@ public enum Shape {
                 return (index, circleDistance(candidate, template.normalized))
             default: break
             }
-            let score = distance(candidate, template.normalized)
+            var score = distance(candidate, template.normalized)
+            if !template.openArcs.isEmpty {
+                guard canMatchC else { return nil }
+                let backward = dy * (template.normalized.last!.y - template.normalized[0].y) < 0
+                let oriented = backward ? reversedC : candidate
+                score = distance(oriented, template.normalized)
+                if !isStraight, abs(dy) > 0.40, leftReturn > 0.06 {
+                    for arc in template.openArcs { score = min(score, distance(oriented, arc) + 0.045) }
+                }
+                if let relaxedC { score = min(score, relaxedC) }
+                // A separately bound C in the original direction gets first choice.
+                if backward { score += ambiguityMargin + 0.007 }
+            }
             return score.isFinite ? (index, score) : nil
         }.sorted { $0.score < $1.score }.filter { seen.insert(templates[$0.index].rule.id).inserted }
         guard let best = ranked.first else { return Recognition(match: .noMatch, candidates: [], failure: .noFiniteScores) }

@@ -235,6 +235,13 @@
 "鼠标点击" = "Mouse Click";
 "触控板" = "Trackpad";
 "三指左滑" = "Three-finger swipe left";
+"两指双击" = "Two-finger double tap";
+"两指左滑" = "Two-finger swipe left";
+"两指右滑" = "Two-finger swipe right";
+"两指上滑" = "Two-finger swipe up";
+"两指下滑" = "Two-finger swipe down";
+"智能缩放" = "Smart zoom";
+"并拢两指直滑，抬指触发。分开两指可直接滚动。" = "Swipe straight with two fingers close together, then lift to trigger. Spread them apart to scroll.";
 "三指右滑" = "Three-finger swipe right";
 "三指上滑" = "Three-finger swipe up";
 "三指下滑" = "Three-finger swipe down";
@@ -242,7 +249,7 @@
 "四指右滑" = "Four-finger swipe right";
 "四指上滑" = "Four-finger swipe up";
 "四指下滑" = "Four-finger swipe down";
-"单指绘图" = "One-finger drawing";
+"轨迹绘图" = "Trackpad drawing";
 "开始听写" = "Start Dictation";
 "请选择触控板手势。" = "Choose a trackpad gesture.";
 "三指拖移" = "Three-finger drag";
@@ -253,13 +260,25 @@
 "未找到 MacBook 内建触控板。" = "No built-in MacBook trackpad found.";
 "当前系统无法读取触控板。" = "Trackpad input is unavailable on this system.";
 "系统正在使用此手势（%1$@）。这条规则已暂停。" = "macOS uses this gesture (%1$@). This rule is paused.";
-"无法读全系统设置。确认前只预览。" = "Some system settings are unavailable. Preview only until confirmed.";
-"试做手势 · 仅预览" = "Try a gesture · preview only";
 "识别到：%1$@" = "Detected: %1$@";
-"单指在触控板顶部停留半秒，再画出轨迹并抬指。" = "Rest one finger near the top edge for half a second, draw, then lift.";
-"仅在选中文字时触发" = "Only with selected text";
 "已在本机确认此手势未被系统使用" = "I checked that this gesture is free on this Mac";
-"请试做一次，确认系统没有同时响应。" = "Try the gesture and check for a simultaneous macOS action.";
 "打开触控板设置" = "Open Trackpad Settings";
 "识别鼠标和触控板手势" = "Detect mouse and trackpad gestures";
 "在可编辑文本处调用 App 的「编辑 → 开始听写」。第三方语音工具可选「发送快捷键」。" = "Invokes Edit → Start Dictation in a text field. For other voice tools, choose Send Shortcut.";
+"三指双击" = "Three-Finger Double Tap";
+"三指轻点查询" = "Look up with three fingers";
+"有选中文字时优先使用此规则" = "Prefer this rule when text is selected";
+"辅助功能缩放" = "Accessibility Zoom";
+"四指双击" = "Four-Finger Double Tap";
+"请确认系统手势设置后启用此手势。" = "Check the system gesture settings to enable this gesture.";
+"移入空画板，抬指，再并拢双指画一笔。重画请先点「清空」。\n使用时，两指并拢轻触画曲线，全部抬起后执行。" = "Move into the empty canvas, lift, then draw with two fingers close together. Clear to record again.\nDraw a curve with two fingers close together, then lift both to trigger.";
+"触控板画板。并拢双指轻触绘制，抬指录入。" = "Trackpad canvas. Draw with two fingers close together and lift to record.";
+
+"备注" = "Remark";
+"选填，触发时显示" = "Optional, shown when triggered";
+"触发时显示备注，未填写时显示动作" = "Show the remark when triggered, or the action if empty";
+
+"先下后左 ┘" = "Down then left ┘";
+"先下后右 └" = "Down then right └";
+"先左后上 └" = "Left then up └";
+"先右后上 ┘" = "Right then up ┘";

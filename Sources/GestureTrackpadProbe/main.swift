@@ -97,8 +97,8 @@ func recognize(_ frames: [Frame]) -> String {
         let touches = frame.contacts.map { TrackpadContact($0.id, $0.x, $0.y) }
         switch session.update(touches, time: frame.time, context: 1, allowDrawing: true,
                               pressed: frame.pressed, aspectRatio: frame.aspect) {
-        case .swipe(let gesture): return gesture.rawValue
-        case .drawing(let points):
+        case .swipe(let gesture), .tap(let gesture): return gesture.rawValue
+        case .twoFingerDrawing(let points):
             if case .matched(let id, _) = Shape.recognize(points, rules: templates),
                let rule = templates.first(where: { $0.id == id }) { return rule.name }
             return "unmatchedShape"
@@ -154,10 +154,10 @@ func run(_ args: [String]) throws -> Int32 {
     guard status == GKReady else { return 2 }
     let quick = [("threeUp", "三指上滑"), ("fourLeft", "四指左滑"),
                  ("none", "在触控板中部用单指连续移动一段距离，然后抬指"),
-                 ("V", "在上沿轻放单指半秒，连续画一个 V，再抬指")]
+                 ("V", "双指并拢画一个 V，然后抬起双指")]
     let rest = [("threeLeft", "三指左滑"), ("threeRight", "三指右滑"), ("threeDown", "三指下滑"),
                 ("fourUp", "四指上滑"), ("fourDown", "四指下滑"), ("fourRight", "四指右滑"),
-                ("circle", "在上沿轻放单指半秒，画一个圆，再抬指")]
+                ("circle", "双指并拢画一个圆，然后抬起双指")]
     print("保留当前系统手势设置。测试只记录每笔的指尖位置、手指数和时间，不发送按键。")
     let targetOnly = args.contains("--three-up")
     let steps = targetOnly ? Array(quick.prefix(1)) : quick + (args.contains("--all") ? rest : [])
