@@ -44,6 +44,7 @@ struct PanelPage<Content: View>: View {
 
 struct ContentView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject var updater: AppUpdater
     var body: some View {
         HStack(spacing: 0) {
             sidebar.frame(width: 168).background(Ink.sidebar, ignoresSafeAreaEdges: .top)
@@ -51,7 +52,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 switch model.page {
                 case .general: GeneralPanel(model: model)
-                case .about: AboutPanel()
+                case .about: AboutPanel(updater: updater)
                 default: library
                 }
                 if let error = footerError { footer(error) }
@@ -77,17 +78,22 @@ struct ContentView: View {
     }
     private func navigation(_ page: SettingsPage) -> some View {
         let selected = model.page == page
+        let showUpdate = page == .about && updater.hasUpdate
         return Button { model.page = page } label: {
             HStack(spacing: 19) {
                 Image(systemName: page.icon).font(.system(size: 14)).frame(width: 19).accessibilityHidden(true)
                 Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
+                if showUpdate {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Ink.accentText).accessibilityHidden(true)
+                }
             }.padding(.leading, 22).padding(.trailing, 8).frame(height: 32)
                 .foregroundStyle(selected ? Ink.primary : Ink.secondary)
                 .background(selected ? Ink.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.accent.opacity(0.34) : .clear))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityValue(showUpdate ? L10n.text("有新版本可用") : "")
     }
     private var library: some View {
         let rules = model.visibleRules
@@ -417,7 +423,7 @@ private struct TrailSample: View {
 }
 
 struct AboutPanel: View {
-    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
+    @ObservedObject var updater: AppUpdater
     var body: some View {
         PanelPage(title: L10n.text("关于")) {
             Surface {
@@ -425,7 +431,7 @@ struct AboutPanel: View {
                     HStack(spacing: 8) {
                         Image(nsImage: Brand.icon).resizable().scaledToFit().frame(width: 42, height: 42).accessibilityHidden(true)
                         Text("GestureKeys").font(.system(size: 17, weight: .semibold))
-                        Text(version).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.accentText)
+                        Text(updater.version).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.accentText)
                             .padding(.horizontal, 7).padding(.vertical, 3).background(Ink.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
                     }
                     Text(L10n.text("用全局快捷键、鼠标点击或手势，执行常用操作。")).font(.system(size: 12)).foregroundStyle(Ink.secondary)
@@ -434,6 +440,55 @@ struct AboutPanel: View {
                         .font(.system(size: 11)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
                 }.padding(4)
             }
+            if updater.isSupported {
+                Surface {
+                    VStack(spacing: 4) {
+                        EditorField(label: L10n.text("自动检查更新")) {
+                            Toggle(L10n.text("自动检查更新"), isOn: $updater.checksAutomatically)
+                                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                        }
+                        DividerLine()
+                        HStack(spacing: 8) {
+                            if updater.state.isBusy { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                            Text(updateStatus).font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            updateButton
+                        }.frame(minHeight: 30)
+                    }
+                }
+            }
+        }
+    }
+
+    private var updateStatus: String {
+        switch updater.state {
+        case .idle: return L10n.text("软件更新")
+        case .checking: return L10n.text("正在检查更新…")
+        case .current: return L10n.text("已是最新版本。")
+        case .checkFailed: return L10n.text("检查更新失败，请重试。")
+        case .unavailable(let version): return L10n.text("%1$@ 暂无适用于当前安装的更新包。", version)
+        case .available(let release): return L10n.text("新版本 %1$@ 可用。", release.version)
+        case .downloading(let release): return L10n.text("正在下载 %1$@…", release.version)
+        case .downloadFailed: return L10n.text("下载或验证更新失败，请重试。")
+        case .ready(let release): return L10n.text("%1$@ 已下载，可以安装。", release.version)
+        case .installing: return L10n.text("正在验证和安装更新…")
+        case .installFailed: return L10n.text("安装更新失败。请检查安装位置和更新包后重试。")
+        case .unwritable: return L10n.text("无法写入安装目录。请将 GestureKeys 移到可写的「应用程序」文件夹后重试。")
+        }
+    }
+
+    @ViewBuilder private var updateButton: some View {
+        switch updater.state {
+        case .available(let release), .downloading(let release):
+            Button(L10n.text("下载更新")) { updater.download(release) }
+                .buttonStyle(QuietButton(prominent: true)).disabled(updater.state.isBusy)
+        case .ready(let release), .installing(let release), .unwritable(let release):
+            Button(L10n.text("安装并重启")) { updater.install(release) }
+                .buttonStyle(QuietButton(prominent: true)).disabled(updater.state.isBusy)
+        default:
+            Button(L10n.text("检查更新")) { updater.check() }
+                .buttonStyle(QuietButton()).disabled(updater.state.isBusy)
         }
     }
 }

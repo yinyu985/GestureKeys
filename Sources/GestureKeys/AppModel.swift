@@ -46,6 +46,7 @@ struct AppPrompt: Identifiable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    let updater = AppUpdater()
     @Published var configuration = Configuration.defaults {
         didSet {
             if initialized && configuration != oldValue {
@@ -139,9 +140,10 @@ final class AppModel: ObservableObject {
         var needsMigration = false
         do {
             if FileManager.default.fileExists(atPath: storageURL.path) {
-                let data = try Data(contentsOf: storageURL)
-                var config = try JSONDecoder().decode(Configuration.self, from: data)
+                let loaded = try storage.load()
+                var config = loaded.configuration
                 try config.validate()
+                needsMigration = loaded.needsShortcutMigration
                 if config.rules.contains(where: \.needsReview) {
                     needsMigration = true
                     config.removeLegacyPlaceholders()
@@ -590,6 +592,7 @@ final class AppModel: ObservableObject {
     }
     func shutdown() {
         guard !isShuttingDown else { return }; isShuttingDown = true
+        updater.shutdown()
         pad.stop()
         powerObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
         permissionTimer?.invalidate()

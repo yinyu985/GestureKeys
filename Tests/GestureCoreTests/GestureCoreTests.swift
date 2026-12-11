@@ -14,8 +14,8 @@ private func XCTAssertEqual<T: Equatable>(_ a: T, _ b: T) { if a != b { XCTFail(
 private func XCTAssertEqual(_ a: Double, _ b: Double, accuracy: Double) { if abs(a - b) > accuracy { XCTFail("\(a) != \(b)") } }
 private func XCTAssertGreaterThan(_ a: Double, _ b: Double) { if !(a > b) { XCTFail("\(a) <= \(b)") } }
 private func XCTAssertLessThan(_ a: Double, _ b: Double) { if !(a < b) { XCTFail("\(a) >= \(b)") } }
-private func XCTAssertThrowsError(_ expression: @autoclosure () throws -> Void) {
-    do { try expression(); XCTFail("Expected an error") } catch {}
+private func XCTAssertThrowsError<T>(_ expression: @autoclosure () throws -> T) {
+    do { _ = try expression(); XCTFail("Expected an error") } catch {}
 }
 private struct XCTSkip: Error { let message: String; init(_ message: String) { self.message = message } }
 
@@ -27,7 +27,7 @@ struct CoreChecks {
             ("trackpad swipes, single finger rejection, cancellation and scoped bindings", suite.testTrackpad),
             ("close two-finger drawings and scrolling", suite.testTwoFingerDrawing),
             ("modifier normalization", suite.testModifiersDropDeviceBits),
-            ("left/right output sequences and legacy shortcuts", suite.testPhysicalOutput),
+            ("side-neutral outputs and migration of saved shortcuts", suite.testModifierOutputs),
             ("safe keyboard triggers", suite.testPlainTypingCannotBeRegistered),
             ("64-point sampling", suite.testNormalizationProduces64Points),
             ("translation and scale", suite.testTranslationAndScaleDoNotChangeShape),
@@ -56,6 +56,7 @@ struct CoreChecks {
             ("trail cap and icon location compatibility", suite.testPreferences),
             ("appearance compatibility and round trip", suite.testAppearance),
             ("app language preference is independent of system languages", suite.testAppLanguage),
+            ("update version ordering, signing channels and release validation", suite.testUpdateRelease),
             ("Space defaults, legacy actions and custom system shortcuts", suite.testSpaceShortcuts),
             ("single and double click scope", suite.testClickScopes),
             ("rule library order", suite.testLibraryOrder),
@@ -78,6 +79,40 @@ struct CoreChecks {
 }
 
 final class GestureCoreTests {
+    func testUpdateRelease() throws {
+        let digest = String(repeating: "ac", count: 32)
+        func release(tag: String = "v0.8.10", draft: Bool = false, prerelease: Bool = false,
+                     state: String = "uploaded", hash: String? = nil) throws -> Data {
+            try JSONSerialization.data(withJSONObject: [
+                "tag_name": tag, "draft": draft, "prerelease": prerelease,
+                "assets": [["name": "GestureKeys-0.8.10-arm64-self-signed.zip", "state": state,
+                            "size": 1024, "digest": hash ?? "sha256:\(digest)"]]
+            ])
+        }
+
+        let latest = try release()
+        guard case .available(let update) = try UpdateRelease.check(latest, installed: "0.8.9", channel: .selfSigned) else {
+            XCTFail("Expected stable numeric upgrade")
+        }
+        XCTAssertEqual(update.version, "0.8.10")
+        XCTAssertEqual(update.downloadURL.absoluteString, "https://github.com/yinyu985/GestureKeys/releases/download/v0.8.10/GestureKeys-0.8.10-arm64-self-signed.zip")
+        XCTAssertEqual(update.size, 1024)
+        XCTAssertEqual(update.sha256, digest)
+        XCTAssertEqual(try UpdateRelease.check(latest, installed: "0.8.10", channel: .selfSigned), .current)
+        XCTAssertEqual(try UpdateRelease.check(latest, installed: "0.9.0", channel: .selfSigned), .current)
+        XCTAssertEqual(try UpdateRelease.check(latest, installed: "0.8.9", channel: .developerID), .unavailable("0.8.10"))
+        XCTAssertEqual(try UpdateRelease.check(release(state: "new"), installed: "0.8.9", channel: .selfSigned), .unavailable("0.8.10"))
+        XCTAssertThrowsError(try UpdateRelease.check(release(draft: true), installed: "0.8.9", channel: .selfSigned))
+        XCTAssertThrowsError(try UpdateRelease.check(release(prerelease: true), installed: "0.8.9", channel: .selfSigned))
+        XCTAssertThrowsError(try UpdateRelease.check(release(tag: "v0.8.10-beta"), installed: "0.8.9", channel: .selfSigned))
+        XCTAssertThrowsError(try UpdateRelease.check(release(hash: "sha256:bad"), installed: "0.8.9", channel: .selfSigned))
+
+        let page = URL(string: "https://github.com/yinyu985/GestureKeys/releases/tag/v0.8.10")!
+        XCTAssertEqual(try UpdateRelease.redirectedAsset(at: page, installed: "0.8.9", channel: .selfSigned)?.url, update.downloadURL)
+        XCTAssertNil(try UpdateRelease.redirectedAsset(at: page, installed: "0.8.10", channel: .selfSigned))
+        XCTAssertThrowsError(try UpdateRelease.redirectedAsset(at: UpdateRelease.latestPage, installed: "0.8.9", channel: .selfSigned))
+    }
+
     func testAppLanguage() throws {
         let domain = "GestureKeys-Check-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: domain) else { XCTFail("Cannot create test preferences") }
@@ -91,20 +126,49 @@ final class GestureCoreTests {
             XCTAssertEqual(defaults.stringArray(forKey: "AppleLanguages"), ["en-US"])
         }
     }
-    func testPhysicalOutput() throws {
-        let pure = Shortcut(physical: [58,55])!
+    func testModifierOutputs() throws {
+        func decode(_ json: String) throws -> Shortcut {
+            try JSONDecoder().decode(Shortcut.self, from: Data(json.utf8))
+        }
+        let pure = try decode(#"{"keyCode":54,"modifiers":1572864,"physicalModifiers":[61,54]}"#)
         XCTAssertEqual(pure.display, "⌥ + ⌘")
-        XCTAssertEqual(pure.physicalSteps!.map(\.key), [58,55,55,58])
-        XCTAssertEqual(pure.physicalSteps!.map(\.flags), [0x80020,0x180028,0x80020,0])
-        XCTAssertTrue(pure.physicalSteps!.allSatisfy(\.modifier))
-        let sided = Shortcut(physical: [60,54], main: 11)!
-        XCTAssertEqual(sided.physicalSteps!.map(\.key), [60,54,11,11,54,60])
-        XCTAssertEqual(sided.physicalSteps!.map(\.flags), [0x20004,0x120014,0x120014,0x120014,0x20004,0])
-        let restored = try JSONDecoder().decode(Shortcut.self, from: JSONEncoder().encode(sided))
-        XCTAssertEqual(restored, sided)
-        XCTAssertNil(Shortcut(physical: [58,58]))
-        let legacy = try JSONDecoder().decode(Shortcut.self, from: Data(#"{"keyCode":11,"modifiers":1179648}"#.utf8))
-        XCTAssertNil(legacy.physicalSteps)
+        XCTAssertEqual(pure, Shortcut(modifiersOnly: [.option, .command]))
+        XCTAssertEqual(pure.modifierSteps!.map(\.key), [58, 55, 55, 58])
+        XCTAssertEqual(pure.modifierSteps!.map(\.flags), [0x80020, 0x180028, 0x80020, 0])
+        XCTAssertTrue(pure.modifierSteps!.allSatisfy(\.modifier))
+        XCTAssertFalse(pure.isSafeTrigger)
+        XCTAssertEqual(try decode(#"{"keyCode":59,"modifiers":262144,"physicalModifiers":[62,59]}"#),
+                       Shortcut(modifiersOnly: [.control]))
+        XCTAssertEqual(Shortcut(62), Shortcut(59))
+
+        let rightControlQ = #"{"keyCode":12,"modifiers":262144,"physicalModifiers":[62]}"#
+        let ordinary = try decode(rightControlQ)
+        XCTAssertEqual(ordinary, Shortcut(12, 0x40000))
+        XCTAssertTrue(ordinary.display.hasPrefix("⌃ + "))
+        XCTAssertNil(ordinary.modifierSteps)
+        XCTAssertEqual(try decode(#"{"keyCode":12,"modifiers":262144,"physicalModifiers":[59]}"#), ordinary)
+        XCTAssertEqual(try JSONDecoder().decode(Shortcut.self, from: JSONEncoder().encode(pure)), pure)
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let storage = ConfigStorage(folder.appendingPathComponent("config.json"))
+        let configuration = Configuration(rules: [Rule(name: "Screenshot", kind: .gesture, output: ordinary)])
+        try storage.save(configuration)
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: storage.url)) as! [String: Any]
+        var rules = json["rules"] as! [[String: Any]]
+        rules[0]["outputKey"] = try JSONSerialization.jsonObject(with: Data(rightControlQ.utf8))
+        json["rules"] = rules
+        let legacyData = try JSONSerialization.data(withJSONObject: json)
+        try legacyData.write(to: storage.url)
+        let loaded = try storage.load()
+        XCTAssertEqual(loaded.configuration, configuration)
+        XCTAssertTrue(loaded.needsShortcutMigration)
+        try storage.save(loaded.configuration)
+        let saved = try storage.load()
+        XCTAssertFalse(saved.needsShortcutMigration)
+        let backup = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("config-backup-") }
+        XCTAssertEqual(try backup.map { try Data(contentsOf: $0) }, legacyData)
     }
     func testModifiersDropDeviceBits() {
         XCTAssertEqual(Shortcut(18, 270592), Shortcut(18, 0x40000))

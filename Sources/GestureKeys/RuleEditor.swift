@@ -309,14 +309,10 @@ struct RuleEditor: View {
                         if rule.action == .shortcut {
                             DividerLine().padding(.vertical, 3)
                             EditorField(label: L10n.text("发送快捷键")) {
-                                ShortcutRecorder(shortcut: $rule.outputKey, physicalOutput: true).frame(width: controlWidth, height: 27)
+                                ShortcutRecorder(shortcut: $rule.outputKey, allowsModifierChords: true).frame(width: controlWidth, height: 27)
                                     .contextMenu {
-                                        ForEach([UInt16(58), 61], id: \.self) { option in
-                                            ForEach([UInt16(55), 54], id: \.self) { command in
-                                                if let chord = Shortcut(physical: [option, command]) {
-                                                    Button(chord.display) { rule.outputKey = chord }
-                                                }
-                                            }
+                                        if let chord = Shortcut(modifiersOnly: [.option, .command]) {
+                                            Button(chord.display) { rule.outputKey = chord }
                                         }
                                     }
                             }

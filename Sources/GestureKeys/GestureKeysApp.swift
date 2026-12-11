@@ -34,78 +34,90 @@ enum MainWindowLayout {
 @main
 struct GestureKeysApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
-    @StateObject private var model = AppModel()
-    @Environment(\.openWindow) private var openWindow
     var body: some Scene {
-        Window("GestureKeys", id: "main") {
-            ContentView(model: model)
-                .id(model.appLanguage)
-                .environment(\.locale, model.appLanguage.locale)
-                .onChange(of: model.appLanguage) { _ in delegate.refreshStatusTooltip() }
-                .onAppear { delegate.connect(model, reopen: { openWindow(id: "main") }) }
+        Settings { EmptyView() }
+            .commands { GestureKeysCommands(delegate: delegate, model: delegate.model) }
+    }
+}
+
+private struct GestureKeysCommands: Commands {
+    let delegate: AppDelegate
+    @ObservedObject var model: AppModel
+
+    var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button(L10n.text("检查更新…"), action: delegate.showUpdates).disabled(!model.updater.isSupported)
         }
-        .defaultSize(width: MainWindowLayout.width, height: MainWindowLayout.height)
-        .windowResizability(.contentSize)
-        .windowStyle(.hiddenTitleBar)
-        .commands {
-            CommandGroup(replacing: .newItem) {
-                Button(L10n.text("添加规则"), action: model.addRule).keyboardShortcut("n").disabled(!model.acceptsNewRule)
-            }
+        CommandGroup(replacing: .appSettings) {}
+        CommandGroup(replacing: .newItem) {
+            Button(L10n.text("添加规则"), action: model.addRule).keyboardShortcut("n").disabled(!model.acceptsNewRule)
         }
     }
 }
 
+private struct MainWindowContent: View {
+    @ObservedObject var model: AppModel
+    let onLanguageChange: () -> Void
+
+    var body: some View {
+        ContentView(model: model, updater: model.updater)
+            .id(model.appLanguage)
+            .environment(\.locale, model.appLanguage.locale)
+            .onChange(of: model.appLanguage) { _ in onLanguageChange() }
+    }
+}
+
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    let model = AppModel()
     private var statusItem: NSStatusItem?
-    private weak var model: AppModel?
-    private var smokeScheduled = false
     private var smokeActionRequested = false
-    private var reopen: (() -> Void)?
-    private var backgroundLaunch = false
-    private weak var mainWindow: NSWindow?
+    private var mainWindow: NSWindow?
 
     @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         let loginMarker = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
             || event?.attributeDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
         let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"]
-        backgroundLaunch = mode.map { $0 == "login-background" }
+        let backgroundLaunch = mode.map { $0 == "login-background" }
             ?? (loginMarker || (event == nil && SMAppService.mainApp.status == .enabled))
         diagnostics.record("app.presentation", ["background": String(backgroundLaunch)])
-        if backgroundLaunch { suppressInitialWindow() }
-    }
-    @MainActor private func suppressInitialWindow() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.backgroundLaunch else { return }
-            let window = self.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) })
-            self.mainWindow = window
-            window?.orderOut(nil)
-        }
-    }
-    @MainActor func connect(_ model: AppModel, reopen: @escaping () -> Void) {
-        self.model = model; self.reopen = reopen
         model.onIconLocationChanged = { [weak self] in self?.updateIconLocation($0) }
-        if let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) {
-            mainWindow = window
-            window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
-            window.backgroundColor = Ink.nsBase
-            window.isRestorable = false
-            window.styleMask.remove(.resizable)
-            window.standardWindowButton(.zoomButton)?.isEnabled = false
+        if AppUpdater.didRestartAfterFailedUpdate { model.page = .about }
+        if let mode {
+            if mode.contains("dark") { model.configuration.appearance = .dark }
+            if mode.contains("light") { model.configuration.appearance = .light }
+            if backgroundLaunch {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.verifyBackgroundLaunch() }
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.smokeTest() }
+            }
+        } else {
+            model.updater.startAutomaticChecks()
         }
         Ink.apply(model.configuration.appearance)
         updateIconLocation(model.configuration.iconLocation)
-        if backgroundLaunch { suppressInitialWindow() }
-        if let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"], !smokeScheduled {
-            smokeScheduled = true
-            if mode.contains("dark") { model.configuration.appearance = .dark }
-            if mode.contains("light") { model.configuration.appearance = .light }
-            if mode == "login-background" {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.verifyBackgroundLaunch() }
-                return
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self.smokeTest() }
-        }
+        if !backgroundLaunch { showWindow() }
+    }
+
+    private func makeMainWindow() -> NSWindow {
+        let size = NSSize(width: MainWindowLayout.width, height: MainWindowLayout.height)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = "GestureKeys"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = Ink.nsBase
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
+        window.contentView = NSHostingView(rootView: MainWindowContent(model: model) { [weak self] in self?.refreshStatusTooltip() })
+        window.contentMinSize = size
+        window.contentMaxSize = size
+        window.setContentSize(size)
+        window.center()
+        return window
     }
     @MainActor private func updateIconLocation(_ location: IconLocation) {
         let policy: NSApplication.ActivationPolicy = location == .dock ? .regular : .accessory
@@ -130,36 +142,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         let open = NSMenuItem(title: L10n.text("打开应用"), action: #selector(showWindow), keyEquivalent: "")
         open.target = self; menu.addItem(open)
+        if model.updater.isSupported {
+            let title = model.updater.hasUpdate ? L10n.text("有新版本可用…") : L10n.text("检查更新…")
+            let updates = NSMenuItem(title: title, action: #selector(showUpdates), keyEquivalent: "")
+            updates.target = self; menu.addItem(updates)
+        }
         let quit = NSMenuItem(title: L10n.text("退出应用"), action: #selector(quitApplication), keyEquivalent: "")
         quit.target = self; menu.addItem(quit)
     }
+    @MainActor @objc func showUpdates() {
+        model.page = .about
+        showWindow()
+        model.updater.check()
+    }
     @MainActor @objc private func quitApplication() { NSApp.terminate(nil) }
     @MainActor @objc private func showWindow() {
-        let wasBackground = backgroundLaunch
-        backgroundLaunch = false
+        let window = mainWindow ?? makeMainWindow()
+        mainWindow = window
+        let needsPresentation = NSApp.isHidden || window.isMiniaturized || !window.isVisible
+        if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)
-        if let window = (wasBackground ? mainWindow : nil) ?? NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) && $0.isVisible }) {
-            window.makeKeyAndOrderFront(nil)
-        } else { reopen?() }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        if needsPresentation { diagnostics.record("app.window_shown", ["visible": String(window.isVisible)]) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     @MainActor func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showWindow(); return false }
-        return true
+        showWindow()
+        return false
     }
-    @MainActor func applicationWillTerminate(_ notification: Notification) { model?.shutdown() }
+    @MainActor func applicationWillTerminate(_ notification: Notification) { model.shutdown() }
     @MainActor private func verifyBackgroundLaunch() {
-        guard backgroundLaunch, mainWindow?.isVisible == false, let model else {
+        guard mainWindow == nil else {
             fputs("SMOKE FAIL: login launch showed a window\n", stderr); exit(1)
         }
-        showWindow()
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
         guard mainWindow?.isVisible == true else { fputs("SMOKE FAIL: reopening after login\n", stderr); exit(1) }
         print("SMOKE PASS: login launch stays in background and can reopen")
         model.shutdown(); fflush(stdout); exit(0)
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
     @MainActor private func smokeTest() {
-        guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }), let view = window.contentView, let model else {
+        guard let window = mainWindow, let view = window.contentView else {
             fputs("SMOKE FAIL: no content window\n", stderr); exit(1)
         }
         do { print("PASS \(try EventEngine.runInputChecks()) input-state checks (no tap, no posted input)") }
@@ -219,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         print("PASS only the last recorder accepts a key; the following key changes neither row")
         model.configuration = original
+        verifyOutputRecording(in: window, host: view)
         let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"] ?? "1"
         if mode.contains("trackpad-editor") {
             NSApp.activate(ignoringOtherApps: true)
@@ -233,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { self.checkCanvas(window, original: original) }
     }
     @MainActor private func checkCanvas(_ window: NSWindow, original: Configuration) {
-        guard let view = window.attachedSheet?.contentView ?? window.contentView, let model,
+        guard let view = window.attachedSheet?.contentView ?? window.contentView,
               let canvas = descendants(view).compactMap({ $0 as? StrokeCanvasView }).first else {
             fputs("SMOKE FAIL: no gesture canvas\n", stderr); exit(1)
         }
@@ -306,7 +331,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("PASS two-finger V on empty canvas: live ink, automatic recording, editor save, reloaded cut rule")
             model.configuration = original
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                model.editor = draft
+                self.model.editor = draft
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { self.captureSmoke(window, mode: mode) }
             }
             return
@@ -342,8 +367,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @MainActor private func captureSmoke(_ window: NSWindow, mode: String) {
         let captureWindow = (mode.contains("editor") || mode.contains("prompt")) ? (window.attachedSheet ?? window) : window
-        if !mode.contains("editor"), model?.editor != nil {
-            model?.editor = nil
+        if !mode.contains("editor"), model.editor != nil {
+            model.editor = nil
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.captureSmoke(window, mode: mode) }
             return
         }
@@ -354,11 +379,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if mode == "action-error" {
             if !smokeActionRequested {
                 smokeActionRequested = true
-                model?.verifyMissingApplication()
+                model.verifyMissingApplication()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) { self.captureSmoke(window, mode: mode) }
                 return
             }
-            guard model?.actionError?.contains(L10n.text("找不到应用「%1$@」", "Test App")) == true else {
+            guard model.actionError?.contains(L10n.text("找不到应用「%1$@」", "Test App")) == true else {
                 fputs("SMOKE FAIL: missing application report\n", stderr); exit(1)
             }
             print("PASS missing application reports an action error")
@@ -372,30 +397,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try? data.write(to: URL(fileURLWithPath: filename))
             }
         }
-        print("SMOKE PASS: window=\(Int(window.frame.width))x\(Int(window.frame.height)) rules=\(model?.configuration.rules.count ?? 0) engine=\(model?.running == true ? "active" : "paused")")
-        model?.shutdown()
+        print("SMOKE PASS: window=\(Int(window.frame.width))x\(Int(window.frame.height)) rules=\(model.configuration.rules.count) engine=\(model.running ? "active" : "paused")")
+        model.shutdown()
         fflush(stdout)
         exit(0)
     }
     @MainActor private func verifyIconLocations(_ window: NSWindow) {
         updateIconLocation(.dock)
         guard NSApp.activationPolicy() == .regular, statusItem == nil else { fputs("SMOKE FAIL: Dock visibility\n", stderr); exit(1) }
+        window.close()
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        guard mainWindow === window, window.isVisible else { fputs("SMOKE FAIL: Dock reopen after close\n", stderr); exit(1) }
+        window.miniaturize(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard window.isMiniaturized else { fputs("SMOKE FAIL: minimize window\n", stderr); exit(1) }
+            _ = self.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard self.mainWindow === window, window.isVisible, !window.isMiniaturized else {
+                    fputs("SMOKE FAIL: Dock reopen after minimize\n", stderr); exit(1)
+                }
+                self.verifyMenuAndHiddenLocations(window)
+            }
+        }
+    }
+
+    private func verifyOutputRecording(in window: NSWindow, host: NSView) {
+        let recorder = RecorderButton(frame: NSRect(x: 0, y: 0, width: 100, height: 27))
+        recorder.allowsModifierChords = true
+        var recorded: [Shortcut] = []
+        recorder.didRecord = { recorded.append($0) }
+        host.addSubview(recorder)
+        defer { recorder.stop(); recorder.removeFromSuperview() }
+
+        func send(_ type: NSEvent.EventType, code: UInt16, flags: UInt) {
+            let text = type == .keyDown ? "q" : ""
+            let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: flags),
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: text,
+                charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+            NSApp.sendEvent(event)
+        }
+        for (code, flags) in [(UInt16(59), UInt(0x40001)), (62, 0x42000)] {
+            recorder.performClick(nil)
+            send(.flagsChanged, code: code, flags: flags)
+            send(.keyDown, code: 12, flags: flags)
+        }
+        recorder.performClick(nil)
+        send(.flagsChanged, code: 59, flags: 0x40001)
+        send(.flagsChanged, code: 62, flags: 0x42001)
+        send(.flagsChanged, code: 59, flags: 0x42000)
+        guard recorder.capturing, recorded == [Shortcut(12, 0x40000), Shortcut(12, 0x40000)] else {
+            fputs("SMOKE FAIL: side-neutral modifier recording\n", stderr); exit(1)
+        }
+        send(.flagsChanged, code: 62, flags: 0)
+        guard !recorder.capturing, recorded.count == 3, recorded.last == Shortcut(modifiersOnly: [.control]) else {
+            fputs("SMOKE FAIL: combined Control keys should record as one modifier\n", stderr); exit(1)
+        }
+        print("PASS both Controls record the same shortcut and one modifier chord")
+    }
+
+    private func verifyMenuAndHiddenLocations(_ window: NSWindow) {
         updateIconLocation(.menuBar)
         guard let menu = statusItem?.menu, statusItem?.button?.image?.isTemplate == false, NSApp.activationPolicy() == .accessory else { fputs("SMOKE FAIL: menu-bar visibility\n", stderr); exit(1) }
         menuNeedsUpdate(menu)
-        guard menu.items.map(\.title) == [L10n.text("打开应用"), L10n.text("退出应用")] else { fputs("SMOKE FAIL: menu actions\n", stderr); exit(1) }
+        var expectedItems = [L10n.text("打开应用")]
+        if model.updater.isSupported { expectedItems.append(L10n.text("检查更新…")) }
+        expectedItems.append(L10n.text("退出应用"))
+        guard menu.items.map(\.title) == expectedItems else { fputs("SMOKE FAIL: menu actions\n", stderr); exit(1) }
+        window.close()
+        menu.performActionForItem(at: 0)
+        guard mainWindow === window, window.isVisible else { fputs("SMOKE FAIL: menu bar reopen after close\n", stderr); exit(1) }
         updateIconLocation(.hidden)
         guard statusItem == nil, NSApp.activationPolicy() == .accessory else { fputs("SMOKE FAIL: hidden visibility\n", stderr); exit(1) }
         window.close()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-            _ = self.applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                guard NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain && !($0 is NSPanel) }) else {
-                    fputs("SMOKE FAIL: reopen hidden app\n", stderr); exit(1)
-                }
-                print("PASS all icon locations, menu entry and reopening a hidden window")
-                self.model?.shutdown(); fflush(stdout); exit(0)
-            }
-        }
+        _ = applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+        guard mainWindow === window, window.isVisible else { fputs("SMOKE FAIL: reopen hidden app\n", stderr); exit(1) }
+        print("PASS Dock reopen after closing or minimizing and reopening from the menu bar or Applications")
+        model.shutdown(); fflush(stdout); exit(0)
     }
 }

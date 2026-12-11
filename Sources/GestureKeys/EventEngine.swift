@@ -414,8 +414,8 @@ final class EventEngine: @unchecked Sendable {
                 }
                 let source = CGEventSource(stateID: .privateState)
                 let flags = Self.shortcutFlags(shortcut, system: !targeted)
-                let physical = rule.action == .shortcut ? shortcut.physicalSteps : nil
-                let steps: [Shortcut.KeyStep] = physical ?? [(shortcut.keyCode, true, false, flags.rawValue), (shortcut.keyCode, false, false, flags.rawValue)]
+                let chord = shortcut.modifierSteps
+                let steps: [Shortcut.KeyStep] = chord ?? [(shortcut.keyCode, true, false, flags.rawValue), (shortcut.keyCode, false, false, flags.rawValue)]
                 let events: [CGEvent] = steps.compactMap { step in
                     guard let event = CGEvent(keyboardEventSource: source, virtualKey: step.key, keyDown: step.down) else { return nil }
                     if step.modifier { event.type = .flagsChanged }
@@ -431,9 +431,9 @@ final class EventEngine: @unchecked Sendable {
                 var pressed = Set<UInt16>(), cancelled = false
                 for (index, event) in events.enumerated() {
                     let step = steps[index]
-                    if physical != nil && index > 0 { Thread.sleep(forTimeInterval: 0.038) }
+                    if chord != nil && index > 0 { Thread.sleep(forTimeInterval: 0.038) }
                     if step.down {
-                        if physical != nil && !cancelled { cancelled = !canExecute(confirmForeground: true) }
+                        if chord != nil && !cancelled { cancelled = !canExecute(confirmForeground: true) }
                         guard !cancelled else { continue }; pressed.insert(step.key)
                     } else if pressed.remove(step.key) == nil { continue }
                     self.postKey(event, targeted ? target.pid : nil)
@@ -685,6 +685,26 @@ final class EventEngine: @unchecked Sendable {
         try require(cutEvents.map { $0.0.type } == [.keyDown, .keyUp] && cutEvents.allSatisfy { event, pid in
             pid == 53 && event.flags == .maskCommand && event.getIntegerValueField(.keyboardEventKeycode) == 7
         }, "V sends Command-X to the editing application")
+
+        cut.action = .shortcut
+        cut.outputKey = Shortcut(12, 0x40000)
+        cutEvents.removeAll()
+        cutEngine.update(RuleIndex([cut]), showTrail: false, frontmost: "test.editor", suspended: false, pid: 53)
+        cutEngine.performTrackpad(.twoFingerDrawing(Shape.preset(.v)))
+        cutEngine.actions.sync {}
+        try require(cutEvents.map { $0.0.type } == [.keyDown, .keyUp] && cutEvents.allSatisfy { event, _ in
+            event.flags == .maskControl && event.getIntegerValueField(.keyboardEventKeycode) == 12
+        }, "Control-Q uses only the shared Control flag")
+
+        cut.outputKey = Shortcut(modifiersOnly: [.option, .command])
+        cutEvents.removeAll()
+        cutEngine.update(RuleIndex([cut]), showTrail: false, frontmost: "test.editor", suspended: false, pid: 53)
+        cutEngine.performTrackpad(.twoFingerDrawing(Shape.preset(.v)))
+        cutEngine.actions.sync {}
+        try require(cutEvents.map { $0.0.type } == Array(repeating: .flagsChanged, count: 4) &&
+                    cutEvents.map { $0.0.getIntegerValueField(.keyboardEventKeycode) } == [58, 55, 55, 58] &&
+                    cutEvents.map { $0.0.flags.rawValue } == [0x80020, 0x180028, 0x80020, 0],
+                    "Option-Command holds both modifiers and releases them in reverse order")
         var selected = swipe
         selected.id = UUID()
         selected.requiresTextSelection = true

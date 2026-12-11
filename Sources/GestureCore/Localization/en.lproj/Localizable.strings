@@ -215,7 +215,7 @@
 "通用" = "General";
 "都不显示" = "Hidden";
 "配置" = "Configuration";
-"配置中包含无效轨迹或修饰键。" = "The configuration contains an invalid gesture or modifier.";
+"配置中包含无效轨迹。" = "The configuration contains an invalid gesture path.";
 "配置保存失败：%1$@" = "Could not save the configuration: %1$@";
 "配置文件超过 %1$@ MB。" = "The configuration file is larger than %1$@ MB.";
 "配置版本不支持、规则过多或 ID 重复。" = "Unsupported configuration version, too many rules, or duplicate IDs.";
@@ -282,3 +282,23 @@
 "先下后右 └" = "Down then right └";
 "先左后上 └" = "Left then up └";
 "先右后上 ┘" = "Right then up ┘";
+
+"检查更新…" = "Check for Updates…";
+"检查更新" = "Check for Updates";
+"自动检查更新" = "Automatically Check for Updates";
+"软件更新" = "Software Updates";
+"有新版本可用" = "Update Available";
+"有新版本可用…" = "Update Available…";
+"正在检查更新…" = "Checking for updates…";
+"已是最新版本。" = "You're up to date.";
+"检查更新失败，请重试。" = "Couldn’t check for updates. Try again.";
+"%1$@ 暂无适用于当前安装的更新包。" = "Version %1$@ has no update for this installation yet.";
+"新版本 %1$@ 可用。" = "Version %1$@ is available.";
+"正在下载 %1$@…" = "Downloading %1$@…";
+"下载更新" = "Download Update";
+"下载或验证更新失败，请重试。" = "Couldn’t download or verify the update. Check for updates again.";
+"%1$@ 已下载，可以安装。" = "Version %1$@ is ready to install.";
+"安装并重启" = "Install and Restart";
+"正在验证和安装更新…" = "Verifying and installing the update…";
+"安装更新失败。请检查安装位置和更新包后重试。" = "Couldn’t install the update. Check the installation location and try again.";
+"无法写入安装目录。请将 GestureKeys 移到可写的「应用程序」文件夹后重试。" = "GestureKeys can’t write to its installation folder. Move it to a writable Applications folder and try again.";

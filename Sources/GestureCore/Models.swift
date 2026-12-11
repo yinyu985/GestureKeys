@@ -9,29 +9,45 @@ public struct StrokePoint: Codable, Equatable, Sendable {
 
 public struct Shortcut: Codable, Equatable, Hashable, Sendable {
     public static let mask: UInt64 = 0x1e0000 // Shift, Control, Option, Command; exclude device bits.
-    /// Only recorded outputs carry physical modifier key codes, in press order.
-    public var physicalModifiers: [UInt16]?
-    public var keyCode: UInt16
-    public var modifiers: UInt64
+    public let keyCode: UInt16
+    public let modifiers: UInt64
+    public let modifierKeys: [Modifier]?
+
     public init(_ keyCode: UInt16 = 0, _ modifiers: UInt64 = 0) {
-        self.keyCode = keyCode; self.modifiers = modifiers & Self.mask
+        if let primary = Modifier.recordedKey(keyCode) {
+            let preceding = Modifier.allCases.filter { $0 != primary && modifiers & $0.flag != 0 }
+            self.init(modifierKeys: preceding + [primary], last: primary)
+        } else {
+            self.init(keyCode: keyCode, modifiers: modifiers & Self.mask, modifierKeys: nil)
+        }
     }
+
+    public init?(modifiersOnly keys: [Modifier]) {
+        var seen: Set<Modifier> = []
+        let unique = keys.filter { seen.insert($0).inserted }
+        guard let last = unique.last else { return nil }
+        self.init(modifierKeys: unique, last: last)
+    }
+
+    private init(modifierKeys: [Modifier], last: Modifier) {
+        self.init(keyCode: last.eventKeyCode, modifiers: modifierKeys.reduce(0) { $0 | $1.flag }, modifierKeys: modifierKeys)
+    }
+
+    private init(keyCode: UInt16, modifiers: UInt64, modifierKeys: [Modifier]?) {
+        self.keyCode = keyCode
+        self.modifiers = modifiers
+        self.modifierKeys = modifierKeys
+    }
+
     public var display: String {
-        if let keys = physicalModifiers, !keys.isEmpty {
-            let names = keys.compactMap { Self.sides[$0]?.label }
-            let main = keys.contains(keyCode) ? [] : [Shortcut(keyCode).display]
-            return (names + main).joined(separator: " + ")
-        }
-        var parts: [String] = []
-        for (bit, symbol) in [(UInt64(0x40000), "⌃"), (0x80000, "⌥"), (0x20000, "⇧"), (0x100000, "⌘")] {
-            if modifiers & bit != 0 { parts.append(symbol) }
-        }
+        if let modifierKeys { return modifierKeys.map(\.symbol).joined(separator: " + ") }
+        var parts = Modifier.allCases.filter { modifiers & $0.flag != 0 }.map(\.symbol)
         parts.append(KeyboardLayoutLabels.label(for: keyCode) ?? Self.fallbackKeyNames[keyCode] ?? "Key \(keyCode)")
         return parts.joined(separator: " + ")
     }
     private static let fallbackKeyNames: [UInt16: String] = [0:"A",1:"S",2:"D",3:"F",4:"H",5:"G",6:"Z",7:"X",8:"C",9:"V",11:"B",12:"Q",13:"W",14:"E",15:"R",16:"Y",17:"T",18:"1",19:"2",20:"3",21:"4",22:"6",23:"5",24:"=",25:"9",26:"7",27:"−",28:"8",29:"0",30:"]",31:"O",32:"U",33:"[",34:"I",35:"P",36:"↩",37:"L",38:"J",39:"'",40:"K",41:";",42:"\\",43:",",44:"/",45:"N",46:"M",47:".",48:"Tab",49:"Space",50:"`",51:"⌫",53:"Esc",96:"F5",97:"F6",98:"F7",99:"F3",100:"F8",101:"F9",103:"F11",109:"F10",111:"F12",115:"Home",116:"Page Up",117:"⌦",118:"F4",119:"End",120:"F2",121:"Page Down",122:"F1",123:"←",124:"→",125:"↓",126:"↑"]
     public var isSafeTrigger: Bool {
-        modifiers != 0 || [UInt16(96), 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122].contains(keyCode)
+        modifierKeys == nil && (modifiers != 0 || [UInt16(96), 97, 98, 99, 100, 101, 103, 109, 111, 118, 120, 122].contains(keyCode))
     }
 }
 
@@ -382,11 +398,8 @@ public struct Configuration: Codable, Equatable, Sendable {
         }
         guard (storedTrailStyle ?? TrailStyle()).isValid else { throw ConfigError.invalid(L10n.text("轨迹颜色或粗细无效。")) }
         for rule in rules {
-            guard rule.points.count <= 4096, rule.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
-                  rule.triggerKey?.physicalModifiers == nil, rule.outputKey?.validPhysicalOutput != false,
-                  (rule.triggerKey?.modifiers ?? 0) & ~Shortcut.mask == 0,
-                  (rule.outputKey?.modifiers ?? 0) & ~Shortcut.mask == 0 else {
-                throw ConfigError.invalid(L10n.text("配置中包含无效轨迹或修饰键。"))
+            guard rule.points.count <= 4096, rule.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+                throw ConfigError.invalid(L10n.text("配置中包含无效轨迹。"))
             }
         }
     }

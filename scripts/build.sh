@@ -55,7 +55,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GestureKeys" "$APP/Contents/MacOS/GestureKeys"
 /usr/libexec/PlistBuddy -c 'Clear dict' "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
-python3 - "$APP/Contents/Info.plist" <<'PY'
+python3 - "$APP/Contents/Info.plist" "$mode" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as f:
     plistlib.dump({
@@ -64,8 +64,9 @@ with open(sys.argv[1], 'wb') as f:
         'CFBundleName': 'GestureKeys',
         'CFBundleDisplayName': 'GestureKeys',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.8.0',
-        'CFBundleVersion': '44',
+        'CFBundleShortVersionString': '0.8.2',
+        'CFBundleVersion': '46',
+        'GestureKeysUpdateChannel': sys.argv[2],
         'CFBundleDevelopmentRegion': 'zh-Hans',
         'CFBundleIconFile': 'GestureKeys-B2.icns',
         'LSMinimumSystemVersion': '13.0',
@@ -74,6 +75,7 @@ with open(sys.argv[1], 'wb') as f:
         'NSInputMonitoringUsageDescription': '识别你配置的鼠标和触控板手势。',
     }, f)
 PY
+install -m 755 scripts/install.sh "$APP/Contents/Resources/Install-GestureKeys.sh"
 if [[ $# -gt 0 ]]; then
   swift run GestureSeed "$1" "$APP/Contents/Resources/InitialRules.json"
 fi

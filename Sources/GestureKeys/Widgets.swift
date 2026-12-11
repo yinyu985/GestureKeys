@@ -95,16 +95,16 @@ final class EditorInputReadoutLabel: NSTextField {
 struct ShortcutRecorder: NSViewRepresentable {
     @Binding var shortcut: Shortcut?
     private let label: String
-    let physicalOutput: Bool
+    let allowsModifierChords: Bool
     let onRecording: (Bool) -> Void
-    init(shortcut: Binding<Shortcut?>, physicalOutput: Bool = false, onRecording: @escaping (Bool) -> Void = { _ in }) {
-        self.physicalOutput = physicalOutput; _shortcut = shortcut; self.onRecording = onRecording
+    init(shortcut: Binding<Shortcut?>, allowsModifierChords: Bool = false, onRecording: @escaping (Bool) -> Void = { _ in }) {
+        self.allowsModifierChords = allowsModifierChords; _shortcut = shortcut; self.onRecording = onRecording
         // A layout change can change the label without changing the bound physical key.
         label = shortcut.wrappedValue?.display ?? L10n.text("录入")
     }
     func makeNSView(context: Context) -> RecorderButton { RecorderButton() }
     func updateNSView(_ view: RecorderButton, context: Context) {
-        view.physicalOutput = physicalOutput
+        view.allowsModifierChords = allowsModifierChords
         view.value = shortcut
         view.didRecord = { shortcut = $0 }
         view.recordingChanged = onRecording
@@ -116,7 +116,7 @@ struct ShortcutRecorder: NSViewRepresentable {
 final class RecorderButton: NSButton {
     private static weak var activeRecorder: RecorderButton?
     var value: Shortcut?
-    var physicalOutput = false
+    var allowsModifierChords = false
     var didRecord: ((Shortcut) -> Void)?
     var recordingChanged: ((Bool) -> Void)?
     private(set) var capturing = false
@@ -159,20 +159,25 @@ final class RecorderButton: NSButton {
         Self.activeRecorder = self
         diagnostics.record("shortcut.capture_started")
         capturing = true; title = L10n.text("请按键"); setAccessibilityLabel(L10n.text("正在录入快捷键，按 Esc 取消")); needsDisplay = true; recordingChanged?(true)
-        var held: [UInt16] = [], peak: [UInt16] = []
+        var held: [Shortcut.Modifier] = [], chord: [Shortcut.Modifier] = []
+        var previousFlags = UInt64(NSEvent.modifierFlags.rawValue) & Shortcut.mask
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, self.capturing else { return event }
             guard let window = self.window, event.window === window else { self.stop(); return event }
+            let flags = UInt64(event.modifierFlags.rawValue) & Shortcut.mask
             if event.type == .flagsChanged {
-                guard self.physicalOutput, let side = Shortcut.sides[event.keyCode] else { return event }
-                if UInt64(event.modifierFlags.rawValue) & side.device != 0 {
-                    if !held.contains(event.keyCode) { held.append(event.keyCode) }; peak = held
-                    self.title = Shortcut(physical: held)?.display ?? ""
-                } else {
-                    held.removeAll { $0 == event.keyCode }
-                    if held.isEmpty, let chord = Shortcut(physical: peak) {
-                        self.value = chord; self.didRecord?(chord); self.stop()
-                    }
+                guard self.allowsModifierChords, flags != previousFlags else { return event }
+                let added = flags & ~previousFlags
+                previousFlags = flags
+                held.removeAll { flags & $0.flag == 0 }
+                if added != 0 {
+                    held.append(contentsOf: Shortcut.Modifier.allCases.filter { added & $0.flag != 0 })
+                    chord = held
+                    self.title = Shortcut(modifiersOnly: held)?.display ?? ""
+                } else if held.isEmpty, let shortcut = Shortcut(modifiersOnly: chord) {
+                    self.value = shortcut; self.didRecord?(shortcut)
+                    diagnostics.record("shortcut.captured")
+                    self.stop()
                 }
                 return nil
             }
@@ -181,10 +186,8 @@ final class RecorderButton: NSButton {
                 return event
             }
             if event.type == .keyDown {
-                let flags = event.modifierFlags.rawValue & UInt(Shortcut.mask)
                 if event.keyCode != 53 || flags != 0 {
-                    let physical = self.physicalOutput && Shortcut.flags(for: held) & Shortcut.mask == UInt64(flags)
-                    let shortcut = (physical ? Shortcut(physical: held, main: event.keyCode) : nil) ?? Shortcut(event.keyCode, UInt64(flags))
+                    let shortcut = Shortcut(event.keyCode, flags)
                     self.value = shortcut; self.didRecord?(shortcut)
                     diagnostics.record("shortcut.captured")
                 } else { diagnostics.record("shortcut.capture_cancelled") }

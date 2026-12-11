@@ -1,14 +1,27 @@
 #!/bin/bash
 # Also included beside GestureKeys.app in distribution ZIPs as Install-GestureKeys.command.
 set -euo pipefail
+update=false
+if [[ ${1:-} == --update ]]; then update=true; shift; fi
 check_only=false
 if [[ ${1:-} == --check ]]; then check_only=true; shift; fi
 migrate_legacy=false
 if [[ ${1:-} == --migrate-legacy ]]; then migrate_legacy=true; shift; fi
-[[ $# -le 2 ]] || { echo 'Usage: install.sh [--check] [--migrate-legacy] [new.app [installation directory]]' >&2; exit 2; }
-incoming=${1:-"$(dirname "$0")/GestureKeys.app"}
-target_dir=${2:-/Applications}
-installed="$target_dir/GestureKeys.app"
+if "$update"; then
+  [[ $# -eq 3 && $1 == /*.app ]] && ! "$check_only" && ! "$migrate_legacy" || exit 2
+  export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  installed=$1
+  target_dir=$(dirname "$installed")
+  current_version=$2
+  next_version=$3
+  staging=$(mktemp -d "$target_dir/.gesturekeys-install.XXXXXX")
+  incoming="$staging/unpacked/GestureKeys.app"
+else
+  [[ $# -le 2 ]] || { echo 'Usage: install.sh [--check] [--migrate-legacy] [new.app [installation directory]]' >&2; exit 2; }
+  incoming=${1:-"$(dirname "$0")/GestureKeys.app"}
+  target_dir=${2:-/Applications}
+  installed="$target_dir/GestureKeys.app"
+fi
 app_id='identifier "local.yy.GestureKeys"'
 legacy_dr='cdhash H"139f96ad9fe95530abe0ab16fd260c2726a2c500"'
 channel_dr="$app_id and certificate root = H\"7126b5adb885fc574d857b0045f184cc04b0db53\""
@@ -18,6 +31,12 @@ designated_requirement() {
 check_install() {
   local candidate=$1 old_dr new_dr
   codesign --verify --strict -R "=$app_id" "$candidate" || return 1
+  if "$update"; then
+    [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$candidate/Contents/Info.plist") == "$next_version" &&
+       $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$installed/Contents/Info.plist") == "$current_version" ]] || {
+      echo 'Update version mismatch.' >&2; return 1;
+    }
+  fi
   if [[ -e "$installed" ]]; then
     codesign --verify --strict -R "=$app_id" "$installed" || return 1
     old_dr=$(designated_requirement "$installed") || return 1
@@ -41,19 +60,47 @@ check_install() {
     return 1
   fi
 }
-check_install "$incoming"
-if "$check_only"; then echo "Installation preflight passed: $installed"; exit 0; fi
-staging=$(mktemp -d "$target_dir/.gesturekeys-install.XXXXXX")
+
 cleanup() {
   if [[ -e "$staging/previous.app" && ! -e "$installed" ]]; then mv "$staging/previous.app" "$installed" || return; fi
   rm -rf "$staging"
 }
-trap cleanup EXIT
-ditto "$incoming" "$staging/GestureKeys.app"
+locked=false
+restart=false
+installed_update=false
+finish() {
+  local result=$?
+  cleanup || result=1
+  if "$locked"; then rm -f "$target_dir/.gesturekeys-install.lock"; fi
+  if "$restart"; then
+    if "$installed_update"; then
+      /usr/bin/open -n "$installed" || result=1
+    elif [[ -d "$installed" ]]; then
+      /usr/bin/open -n "$installed" --args --gesturekeys-update-failed || result=1
+    fi
+  fi
+  exit "$result"
+}
+
+if "$update"; then
+  trap finish EXIT
+  # bsdtar rejects parent traversal and extraction through symlinks by default.
+  mkdir "$staging/unpacked"
+  /usr/bin/tar -xf - -C "$staging/unpacked" --no-same-owner --no-same-permissions GestureKeys.app
+  [[ -d "$incoming" && ! -L "$incoming" ]]
+  candidate=$incoming
+else
+  check_install "$incoming"
+  if "$check_only"; then echo "Installation preflight passed: $installed"; exit 0; fi
+  staging=$(mktemp -d "$target_dir/.gesturekeys-install.XXXXXX")
+  trap finish EXIT
+  candidate="$staging/GestureKeys.app"
+  ditto "$incoming" "$candidate"
+fi
 # Serialize the final comparison and replacement, including concurrent SSH installs.
 /usr/bin/shlock -p "$$" -f "$target_dir/.gesturekeys-install.lock" || { echo 'Another installation is in progress.' >&2; exit 1; }
-trap 'cleanup; rm -f "$target_dir/.gesturekeys-install.lock"' EXIT
-check_install "$staging/GestureKeys.app"
+locked=true
+check_install "$candidate"
 if [[ -e "$installed" ]]; then
   # NSRunningApplication sends a normal quit and lets the old process flush its configuration.
   /usr/bin/osascript -l JavaScript - "$installed" <<'JXA'
@@ -71,6 +118,7 @@ function run(argv) {
   }
 }
 JXA
+  if "$update"; then restart=true; fi
   if "$migrate_legacy"; then
     support="$HOME/Library/Application Support/GestureKeys"
     mkdir -p "$support/upgrade-backups"
@@ -82,7 +130,8 @@ JXA
   fi
   mv "$installed" "$staging/previous.app"
 fi
-mv "$staging/GestureKeys.app" "$installed"
-touch "$installed"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed"
+mv "$candidate" "$installed"
+if "$update"; then installed_update=true; fi
+touch "$installed" || "$update"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$installed" || "$update"
 echo "Installed: $installed"

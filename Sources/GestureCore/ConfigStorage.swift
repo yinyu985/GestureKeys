@@ -28,6 +28,18 @@ public struct ConfigStorage {
         guard fm.fileExists(atPath: legacyPrevious.path) else { return }
         try fm.moveItem(at: legacyPrevious, to: backupURL(for: Self.modifiedAt(legacyPrevious) ?? Date()))
     }
+
+    public func load() throws -> (configuration: Configuration, needsShortcutMigration: Bool) {
+        try Self.decode(Data(contentsOf: url))
+    }
+
+    private static func decode(_ data: Data) throws -> (configuration: Configuration, needsShortcutMigration: Bool) {
+        let migration = ShortcutMigration()
+        let decoder = JSONDecoder()
+        decoder.userInfo[ShortcutMigration.key] = migration
+        return (try decoder.decode(Configuration.self, from: data), migration.needsSave)
+    }
+
     // A native configuration can hold 500 × 4,096 points, unlike a small BAB archive.
     // Use one byte budget for native persistence, export and import, including pretty-print overhead.
     private static let nativeByteLimit = 256_000_000
@@ -78,7 +90,8 @@ public struct ConfigStorage {
         var backup: URL?
         if fm.fileExists(atPath: url.path) {
             let old = try Data(contentsOf: url)
-            if old == data || (try? JSONDecoder().decode(Configuration.self, from: old)) == configuration { return }
+            if old == data { return }
+            if let saved = try? Self.decode(old), !saved.needsShortcutMigration, saved.configuration == configuration { return }
             let date = savedAt ?? Date()
             let target = backupURL(for: date)
             try Self.writePrivate(old, to: target, modifiedAt: date)
