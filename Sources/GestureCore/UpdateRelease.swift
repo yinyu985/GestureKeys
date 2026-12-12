@@ -13,7 +13,8 @@ public struct UpdateRelease: Equatable {
     }
 
     public static let latestURL = URL(string: "https://api.github.com/repos/yinyu985/GestureKeys/releases/latest")!
-    public static let latestPage = URL(string: "https://github.com/yinyu985/GestureKeys/releases/latest")!
+    public static let projectURL = URL(string: "https://github.com/yinyu985/GestureKeys")!
+    public static let latestPage = projectURL.appendingPathComponent("releases/latest")
     public let version: String
     public let downloadURL: URL
     public let size: Int

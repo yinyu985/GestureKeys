@@ -40,8 +40,8 @@ struct PopupRow: View {
                 Spacer(minLength: 4)
                 if selected && showsCheckmark { Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).accessibilityHidden(true) }
             }.padding(.horizontal, 8).frame(height: 26).font(.system(size: 12))
-                .foregroundStyle(destructive ? Ink.danger : (selected || hovered) ? Ink.accentText : Ink.primary)
-                .background((selected || hovered) ? Ink.accent.opacity(selected ? 0.21 : 0.11) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .foregroundStyle(destructive ? Ink.danger : selected ? Ink.accentText : Ink.primary)
+                .background(selected ? Ink.accent.opacity(0.12) : hovered ? Ink.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 4))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovered = $0 }.accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -49,7 +49,7 @@ struct PopupRow: View {
 
 extension View {
     func popupSurface(width: CGFloat) -> some View {
-        self.padding(5).frame(width: width).background(Ink.sidebar).foregroundStyle(Ink.primary)
+        self.padding(5).frame(width: width).background(Ink.popup).foregroundStyle(Ink.primary)
     }
 }
 
@@ -79,11 +79,14 @@ private struct ChoiceButton<Popup: View>: View {
             HStack(spacing: 8) {
                 Text(title).lineLimit(1)
                 Spacer(minLength: 3)
-                Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .semibold)).accessibilityHidden(true)
-            }.font(.system(size: 12, weight: .medium)).foregroundStyle(enabled ? Ink.accentText : Ink.muted)
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(!enabled ? Ink.muted : expanded || hovered ? Ink.accentText : Ink.primary)
+                    .accessibilityHidden(true)
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(enabled ? Ink.primary : Ink.muted)
                 .padding(.horizontal, 8).frame(width: width, height: 26)
-                .background(Ink.accent.opacity(!enabled ? 0.025 : expanded || hovered ? 0.14 : 0.075), in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Ink.accent.opacity(!enabled ? 0.13 : expanded || hovered ? 0.60 : 0.34)))
+                .background(Ink.primary.opacity(!enabled ? 0.02 : expanded || hovered ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Ink.controlBorder.opacity(enabled ? 1 : 0.5)))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).onHover { hovered = $0 }.accessibilityHint(L10n.text("打开选项"))
             .popover(isPresented: $expanded, arrowEdge: .bottom) { popup }
@@ -224,7 +227,7 @@ private struct ActionPages: View {
                         }
                     }.padding(7)
                 }.id(page).scrollIndicators(.never).frame(width: 242)
-            }.frame(height: 312).background(Ink.sidebar).foregroundStyle(Ink.primary)
+            }.frame(height: 312).background(Ink.popup).foregroundStyle(Ink.primary)
                 .onAppear { page = groups.firstIndex(where: { $0.1.contains(selection) }) ?? 0 }
         }
     }
@@ -366,7 +369,7 @@ struct RuleEditor: View {
                             Text(L10n.text("识别到：%1$@", model.padPreview)).font(.system(size: 11)).foregroundStyle(Ink.secondary)
                         }
                     } else {
-                        EditorInputReadout(style: model.configuration.trailStyle).frame(width: 216, height: 20)
+                        EditorInputReadout().frame(width: 216, height: 20)
                     }
                     Spacer()
                     Button(L10n.text("取消")) { diagnostics.record("rule.editor_cancelled", diagnosticRule(rule)); dismiss() }.buttonStyle(QuietButton()).keyboardShortcut(.cancelAction)

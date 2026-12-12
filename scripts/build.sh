@@ -64,11 +64,11 @@ with open(sys.argv[1], 'wb') as f:
         'CFBundleName': 'GestureKeys',
         'CFBundleDisplayName': 'GestureKeys',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.8.2',
-        'CFBundleVersion': '46',
+        'CFBundleShortVersionString': '0.8.3',
+        'CFBundleVersion': '47',
         'GestureKeysUpdateChannel': sys.argv[2],
         'CFBundleDevelopmentRegion': 'zh-Hans',
-        'CFBundleIconFile': 'GestureKeys-B2.icns',
+        'CFBundleIconFile': 'GestureKeys.icns',
         'LSMinimumSystemVersion': '13.0',
         'NSHighResolutionCapable': True,
         'NSHumanReadableCopyright': 'GestureKeys',
@@ -84,7 +84,10 @@ for language in en zh-Hans; do
   mkdir -p "$APP/Contents/Resources/$language.lproj"
   cp "Resources/$language.lproj/InfoPlist.strings" "$APP/Contents/Resources/$language.lproj/"
 done
-swift scripts/make_icon.swift "$APP/Contents/Resources/GestureKeys-B2.icns"
+# Keep the logo transparent inside the app. Only the launcher icon has a tile.
+cp Resources/GestureKeys.svg "$APP/Contents/Resources/GestureKeys.svg"
+sed 's/currentColor/#FFFFFF/g' Resources/GestureKeys.svg > "$APP/Contents/Resources/GestureKeysDark.svg"
+swift scripts/make_icon.swift "$APP/Contents/Resources/GestureKeys.icns"
 if [[ "$mode" != local && "$(lipo -archs "$APP/Contents/MacOS/GestureKeys")" != arm64 ]]; then
   echo 'Distribution packaging expects an arm64 build. Run it on Apple Silicon.' >&2
   exit 1

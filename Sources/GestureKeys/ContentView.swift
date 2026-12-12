@@ -7,14 +7,16 @@ struct QuietButton: ButtonStyle {
     var destructive = false
     var width: CGFloat? = nil
     @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
     func makeBody(configuration: ButtonStyleConfiguration) -> some View {
         let color = destructive ? Ink.danger : prominent ? Ink.accentText : Ink.secondary
         return configuration.label
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle(color.opacity(enabled ? 1 : 0.5))
             .padding(.horizontal, 10).frame(width: width, height: 27)
-            .background(color.opacity(configuration.isPressed ? 0.19 : prominent || destructive ? 0.09 : 0.035), in: RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(prominent || destructive ? color.opacity(0.28) : Ink.border))
+            .background((destructive ? Ink.danger : Ink.primary).opacity(!enabled ? 0.02 : configuration.isPressed ? 0.14 : hovered ? 0.09 : 0.045), in: RoundedRectangle(cornerRadius: 5))
+            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(destructive ? Ink.danger.opacity(0.28) : Ink.controlBorder.opacity(enabled ? 1 : 0.5)))
+            .onHover { hovered = $0 }
     }
 }
 
@@ -43,11 +45,12 @@ struct PanelPage<Content: View>: View {
 }
 
 struct ContentView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
     @ObservedObject var updater: AppUpdater
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 168).background(Ink.sidebar, ignoresSafeAreaEdges: .top)
+            sidebar.frame(width: 168).background(Ink.base, ignoresSafeAreaEdges: .top)
             Rectangle().fill(Ink.border).frame(width: 1).ignoresSafeArea(edges: .top)
             VStack(spacing: 0) {
                 switch model.page {
@@ -69,7 +72,10 @@ struct ContentView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
             VStack(spacing: 2) {
-                Image(nsImage: Brand.icon).resizable().scaledToFit().frame(width: 76, height: 76).accessibilityHidden(true)
+                Image(nsImage: colorScheme == .dark ? Brand.darkSidebarMark : Brand.sidebarMark)
+                    .renderingMode(.original)
+                    .resizable().scaledToFit()
+                    .frame(width: 76, height: 80).accessibilityHidden(true)
                 Text("GestureKeys").font(.system(size: 15, weight: .semibold))
             }.frame(maxWidth: .infinity).padding(.top, 24).padding(.bottom, 20)
             ForEach(SettingsPage.allCases, id: \.self) { navigation($0) }
@@ -80,14 +86,17 @@ struct ContentView: View {
         let selected = model.page == page
         let showUpdate = page == .about && updater.hasUpdate
         return Button { model.page = page } label: {
-            HStack(spacing: 19) {
+            HStack(spacing: 10) {
                 Image(systemName: page.icon).font(.system(size: 14)).frame(width: 19).accessibilityHidden(true)
                 Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
-                if showUpdate {
-                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Ink.accentText).accessibilityHidden(true)
+            }.padding(.leading, 22).padding(.trailing, 12).frame(height: 32)
+                .overlay(alignment: .trailing) {
+                    if showUpdate {
+                        Circle().fill(Ink.accent).frame(width: 6, height: 6).padding(.trailing, 12)
+                            .accessibilityHidden(true).allowsHitTesting(false)
+                    }
                 }
-            }.padding(.leading, 22).padding(.trailing, 8).frame(height: 32)
                 .foregroundStyle(selected ? Ink.primary : Ink.secondary)
                 .background(selected ? Ink.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? Ink.accent.opacity(0.34) : .clear))
@@ -233,10 +242,10 @@ struct RuleRow: View {
             }.buttonStyle(.plain).help(L10n.text("应用范围：%1$@", "\(title)"))
         } hint: {
             Toggle(L10n.text("显示触发提示：%1$@", "\(friendlyName)"), isOn: Binding(get: { rule.showsName == true }, set: { model.setTriggerHint($0, for: rule.id) }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini).help(L10n.text("触发时显示备注，未填写时显示动作"))
+                .toggleStyle(MiniSwitchStyle()).help(L10n.text("触发时显示备注，未填写时显示动作"))
         } status: {
             Toggle(L10n.text("启用 %1$@", "\(friendlyName)"), isOn: Binding(get: { rule.enabled }, set: { model.setEnabled($0, for: rule) }))
-                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                .toggleStyle(MiniSwitchStyle())
         } tools: {
             HStack(spacing: 3) {
                 RuleIconButton(title: L10n.text("编辑"), icon: "pencil") { model.edit(rule) }
@@ -278,7 +287,7 @@ struct PromptPanel: View {
         }.padding(.horizontal, prompt.destructive ? 14 : 18)
             .padding(.vertical, prompt.destructive ? 12 : 18)
             .frame(width: prompt.destructive ? 264 : 360).fixedSize(horizontal: false, vertical: true)
-            .background(Ink.sidebar).foregroundStyle(Ink.primary)
+            .background(Ink.popup).foregroundStyle(Ink.primary)
     }
 }
 
@@ -319,7 +328,7 @@ struct GeneralPanel: View {
                     DividerLine()
                     EditorField(label: L10n.text("登录时启动")) {
                         Toggle(L10n.text("登录时启动"), isOn: Binding(get: { model.loginItemStatus == .enabled }, set: model.setLaunchAtLogin))
-                            .labelsHidden().toggleStyle(.switch).controlSize(.mini).disabled(model.loginItemStatus == .requiresApproval)
+                            .toggleStyle(MiniSwitchStyle()).disabled(model.loginItemStatus == .requiresApproval)
                     }
                     if model.loginItemStatus == .requiresApproval {
                         EditorField(label: L10n.text("需要在系统设置中批准登录项")) {
@@ -331,7 +340,7 @@ struct GeneralPanel: View {
             Surface {
                 VStack(spacing: 4) {
                     EditorField(label: L10n.text("显示手势轨迹")) {
-                        Toggle(L10n.text("显示手势轨迹"), isOn: $model.configuration.showTrail).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                        Toggle(L10n.text("显示手势轨迹"), isOn: $model.configuration.showTrail).toggleStyle(MiniSwitchStyle())
                     }
                     DividerLine()
                     EditorField(label: L10n.text("轨迹样式")) {
@@ -429,12 +438,14 @@ struct AboutPanel: View {
             Surface {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
-                        Image(nsImage: Brand.icon).resizable().scaledToFit().frame(width: 42, height: 42).accessibilityHidden(true)
                         Text("GestureKeys").font(.system(size: 17, weight: .semibold))
                         Text(updater.version).font(.system(size: 11, design: .monospaced)).foregroundStyle(Ink.accentText)
                             .padding(.horizontal, 7).padding(.vertical, 3).background(Ink.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 4))
                     }
                     Text(L10n.text("用全局快捷键、鼠标点击或手势，执行常用操作。")).font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                    Link(destination: UpdateRelease.projectURL) {
+                        Text(verbatim: UpdateRelease.projectURL.absoluteString).underline()
+                    }.font(.system(size: 12)).tint(Ink.accentText)
                     DividerLine()
                     Text(L10n.text("规则与备份仅保存在本机。关闭窗口后，已启用的规则仍会在后台运行。"))
                         .font(.system(size: 11)).foregroundStyle(Ink.secondary).fixedSize(horizontal: false, vertical: true)
@@ -445,12 +456,12 @@ struct AboutPanel: View {
                     VStack(spacing: 4) {
                         EditorField(label: L10n.text("自动检查更新")) {
                             Toggle(L10n.text("自动检查更新"), isOn: $updater.checksAutomatically)
-                                .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                                .toggleStyle(MiniSwitchStyle())
                         }
                         DividerLine()
                         HStack(spacing: 8) {
                             if updater.state.isBusy { ProgressView().controlSize(.small).accessibilityHidden(true) }
-                            Text(updateStatus).font(.system(size: 12)).foregroundStyle(Ink.secondary)
+                            Text(updateStatus).font(.system(size: 12)).foregroundStyle(updateStatusColor)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer()
                             updateButton
@@ -458,6 +469,14 @@ struct AboutPanel: View {
                     }
                 }
             }
+        }
+    }
+
+    private var updateStatusColor: Color {
+        switch updater.state {
+        case .current: return Ink.accentText
+        case .checkFailed, .downloadFailed, .installFailed, .unwritable: return Ink.danger
+        default: return Ink.secondary
         }
     }
 

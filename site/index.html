@@ -3,79 +3,155 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="在 macOS 上自定义快捷键、鼠标按键和手势，也可为 MacBook 内建触控板的多指滑动、轻点和绘图创建规则。">
-  <meta name="theme-color" content="#16181c">
-  <title>GestureKeys — 键盘、鼠标与触控板规则</title>
-  <link rel="icon" href="assets/icon.png" type="image/png">
+  <title>GestureKeys — 把快捷键画出来</title>
+  <meta name="description" content="在 Mac 上用鼠标手势、键盘快捷键和 MacBook 内建触控板控制常用操作。每个 App 都能单独设置。">
+  <meta name="theme-color" content="#040b1c">
+  <link rel="icon" href="assets/icon.png">
   <link rel="stylesheet" href="style.css">
+  <script defer src="sky.js"></script>
+  <script defer src="site.js"></script>
 </head>
 <body>
-  <header class="shell header">
-    <a class="brand" href="./"><img src="assets/icon.png" alt="" width="34" height="34">GestureKeys</a>
-    <nav aria-label="页面导航"><a href="#install">安装说明</a><a href="https://github.com/yinyu985/GestureKeys">GitHub ↗</a></nav>
-  </header>
-  <main>
-    <section class="shell hero" aria-labelledby="title">
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.8-.25.8-.56v-2.2c-3.24.7-3.93-1.36-3.93-1.36-.53-1.34-1.3-1.7-1.3-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.72 1.27 3.39.97.1-.75.4-1.26.74-1.55-2.58-.29-5.29-1.29-5.29-5.74 0-1.27.45-2.3 1.19-3.12-.12-.29-.52-1.47.11-3.07 0 0 .98-.31 3.2 1.19A11 11 0 0 1 12 6.27c.99 0 1.97.13 2.91.39 2.22-1.5 3.2-1.19 3.2-1.19.63 1.6.23 2.78.11 3.07.74.82 1.19 1.85 1.19 3.12 0 4.46-2.72 5.44-5.31 5.73.42.36.79 1.07.79 2.16v3.19c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="apple" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M17.1 1c.05 1.3-.47 2.64-1.3 3.57-.87 1.01-2.26 1.79-3.6 1.68-.15-1.26.49-2.66 1.27-3.52C14.33 1.77 15.83 1.09 17.1 1ZM21 17.18c-.51 1.35-2.43 5.7-4.82 5.7-1.33 0-2.03-.82-3.76-.82-1.68 0-2.56.82-3.77.86C6.17 23 3 17.28 3 12.95c0-4.1 2.68-6.28 5.35-6.28 1.48 0 2.9.94 3.85.94.9 0 2.63-1.12 4.42-1.01.75.03 2.89.28 4.26 2.31-3.63 2.12-3.09 6.9.12 8.27Z"/></symbol>
+    <symbol id="mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2v8M5 10h14"/></symbol>
+    <symbol id="pad" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M2 15h20m-10 0v5"/></symbol>
+    <symbol id="keys" viewBox="0 0 24 24"><rect x="1.5" y="5" width="21" height="14" rx="3"/><path d="M5 9h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M5 12h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1m3.4 0h.1M8 15h8"/></symbol>
+    <symbol id="pen" viewBox="0 0 24 24"><path d="m4 15 12-12q2-2 4 0l1 1q2 2 0 4L9 20l-7 2zM14 5l5 5M4 15l5 5"/></symbol>
+  </svg>
+  <div class="cover" id="top">
+    <div class="sky" aria-hidden="true"><canvas></canvas></div>
+    <header class="wrap">
+      <a class="brand" href="#top"><img src="assets/mark.svg" width="42" height="42" alt="">GestureKeys</a>
+      <nav aria-label="主导航"><a href="#demo">试用手势</a><a href="#features">规则设置</a><a href="#install">安装指南</a><a href="#faq">常见问题</a></nav>
+      <a class="repo" href="https://github.com/yinyu985/GestureKeys"><svg><use href="#github"/></svg>GitHub<svg><use href="#external"/></svg></a>
+    </header>
+    <section class="wrap hero" id="demo" aria-labelledby="title">
       <div class="intro">
-        <p class="edition">macOS 工具</p>
-        <h1 id="title"><span>按一个键。</span><em>划一笔。</em></h1>
-        <p class="lead">把常用动作绑到快捷键、鼠标手势或 MacBook 内建触控板手势上。不同 App 可以用不同规则。</p>
-        <p class="example"><span>按住右键往右上划</span><span class="sep" aria-hidden="true">→</span><span>关闭当前标签 <kbd>⌘ W</kbd></span></p>
-        <div class="links"><a class="download" href="https://github.com/yinyu985/GestureKeys/releases/latest">前往 GitHub 下载 <span aria-hidden="true">↗</span></a></div>
-        <p class="platform">macOS 13+ <span>·</span> Apple Silicon</p>
-      </div>
-      <figure class="demo">
-        <div class="editor-stage">
-          <img class="app-preview" src="assets/editor.webp" width="956" height="1042" alt="GestureKeys 的鼠标规则编辑器，右键向右上划会发送 Command-W。" fetchpriority="high">
+        <h1 id="title">把快捷键<br><em>画出来。</em></h1>
+        <p>鼠标或触控板轻轻一划，关闭标签页、切换桌面。<br>常用的 Mac App，还能各设一套规则。</p>
+        <div class="actions">
+          <a class="download" href="https://github.com/yinyu985/GestureKeys/releases/latest"><svg><use href="#apple"/></svg>下载 macOS 版</a>
+          <a class="guide" href="#features">查看规则<svg><use href="#arrow"/></svg></a>
         </div>
-        <figcaption>手势编辑器实拍 <span>·</span> 右键手势 → <kbd>⌘ W</kbd></figcaption>
-      </figure>
+        <p class="system">Apple Silicon <span>·</span> macOS 13 或更高版本</p>
+      </div>
+      <div class="showcase" id="demo-window">
+        <button class="reset" type="button" hidden>返回应用预览</button>
+        <div class="window">
+          <img src="assets/mouse.webp" width="1700" height="1216" fetchpriority="high" alt="GestureKeys 鼠标规则列表，右键向右上划映射到 ⌘ W">
+          <div class="lights" aria-hidden="true"></div>
+          <svg class="track" viewBox="0 0 850 608" aria-hidden="true">
+            <defs>
+              <linearGradient id="trail" x1="0" x2="1" y1="0" y2="0">
+                <stop stop-color="#0ABAB5" stop-opacity=".26"/>
+                <stop offset=".64" stop-color="#0ABAB5"/>
+                <stop offset="1" stop-color="#008f92"/>
+              </linearGradient>
+            </defs>
+            <path id="stroke" d="M175 520C339 577 516 556 660 399" fill="none" stroke="url(#trail)" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle id="origin" cx="175" cy="520" r="8" fill="#0abab5"/>
+            <g id="pointer" transform="translate(660 399)">
+              <path d="M0 0L7 54L19 43L29 63L41 57L31 38L48 36Z" stroke="white" stroke-width="4" fill="#101a24" stroke-linejoin="round"/>
+            </g>
+          </svg>
+          <div id="outcome" aria-live="off"><strong>关闭标签页</strong><kbd>⌘</kbd><kbd>W</kbd></div>
+        </div>
+        <p class="hint"><svg viewBox="0 0 24 24"><path d="m4 3 5 18 3-8 8-3Z"/></svg>在窗口上画一笔，试试这五个手势</p>
+      </div>
     </section>
-    <div class="feature-band">
-      <section class="shell features" aria-label="能怎么用">
-        <article>
-          <h2>普通鼠标，也能画手势</h2>
-          <p>按住右键画一笔，让当前 App 执行一个动作。可以选预设，也可以画你自己的轨迹。</p>
-          <ul class="rule-samples" aria-label="示例规则">
-            <li><kbd>右键画 V</kbd><span class="sep">→</span><span>退出当前 App</span></li>
-          </ul>
-        </article>
-        <article>
-          <h2>同一个键，换个 App 换个用法</h2>
-          <p>侧键在浏览器里用来后退，到了访达就回上一级文件夹。不用手动切配置。</p>
-          <ul class="rule-samples" aria-label="示例规则">
-            <li><kbd>侧键</kbd><span class="sep">→</span><span>浏览器：返回上一页</span></li>
-            <li><kbd>侧键</kbd><span class="sep">→</span><span>访达：返回上一级</span></li>
-          </ul>
-        </article>
-        <article>
-          <h2>不只选预设，规则自己定</h2>
-          <p>触发方式和动作可以分开选。想让鼠标按钮打开指定 App，或让自绘手势执行某个菜单的快捷键，都能自己配。</p>
-          <ul class="rule-samples" aria-label="示例规则">
-            <li><kbd>侧键单击</kbd><span class="sep">→</span><span>打开备忘录</span></li>
-            <li><kbd>自绘手势</kbd><span class="sep">→</span><span>执行你录入的快捷键</span></li>
-          </ul>
-        </article>
+  </div>
+  <div class="wrap samples" role="group" aria-label="手势演示">
+    <button data-shape="up" aria-pressed="true">
+      <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M5 29Q24 36 42 8M31 9Q43 5 42 9L40 19"/><circle cx="5" cy="29" r="2"/></svg>
+      <span>关闭标签页<small>右键向右上划</small></span>
+      <span class="shortcut"><kbd>⌘</kbd><kbd>W</kbd></span>
+    </button>
+    <button data-shape="v" aria-pressed="false">
+      <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M7 7 20 32Q22 36 25 32L41 5"/><circle cx="7" cy="7" r="2"/></svg>
+      <span>退出当前应用<small>画 V</small></span>
+      <span class="shortcut"><kbd>⌘</kbd><kbd>Q</kbd></span>
+    </button>
+    <button data-shape="minimize" aria-pressed="false">
+      <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M38 6 10 34M10 21V34H23"/><circle cx="38" cy="6" r="2"/></svg>
+      <span>最小化窗口<small>右键向左下划</small></span>
+      <span class="shortcut"><kbd>⌘</kbd><kbd>M</kbd></span>
+    </button>
+    <button data-shape="back" aria-pressed="false">
+      <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M37 5 12 18Q8 20 12 22L37 35"/><circle cx="37" cy="5" r="2"/></svg>
+      <span>网页后退<small>画 &lt;</small></span>
+      <span class="shortcut"><kbd>⌘</kbd><kbd>[</kbd></span>
+    </button>
+    <button data-shape="enter" aria-pressed="false">
+      <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M24 5V35M14 25 24 35 34 25"/><circle cx="24" cy="5" r="2"/></svg>
+      <span>发送回车<small>右键向下划</small></span>
+      <span class="shortcut"><kbd>↵</kbd></span>
+    </button>
+  </div>
+  <main>
+    <section class="wrap tour" id="features" aria-labelledby="features-title">
+      <div class="choices">
+        <h2 id="features-title">按你的习惯定规则</h2>
+        <details name="tour" open>
+          <summary><svg><use href="#pad"/></svg>触控板</summary>
+          <p>在 MacBook 内建触控板上，用两到四指滑动、双击，或并拢两指手绘轨迹。</p>
+          <dl><dt>三指上滑</dt><dd>关闭 Safari 标签页</dd><dt>双指画 V</dt><dd>开始听写</dd></dl>
+          <a href="assets/rules.webp"><img src="assets/rules.webp" width="1700" height="1216" alt="查看触控板规则大图"></a>
+        </details>
+        <details name="tour">
+          <summary><svg><use href="#mouse"/></svg>鼠标按键与手势</summary>
+          <p>在浏览器里选好搜索建议，按住右键向下划就能发送回车。平时单击右键，照常打开菜单。</p>
+          <dl><dt>右键下划</dt><dd>发送回车 ↵</dd><dt>侧键单击</dt><dd>粘贴剪贴板内容</dd></dl>
+          <a href="assets/mouse.webp"><img src="assets/mouse.webp" width="1700" height="1216" alt="查看鼠标规则大图"></a>
+        </details>
+        <details name="tour">
+          <summary><svg><use href="#keys"/></svg>键盘快捷键</summary>
+          <p>单键、组合键、纯修饰键都能录入。同一组按键在不同 App 中可以对应不同的动作。</p>
+          <dl><dt>Control + 1</dt><dd>回到页顶</dd><dt>Control + 2</dt><dd>前往页底</dd></dl>
+          <a href="assets/keyboard.webp"><img src="assets/keyboard.webp" width="1700" height="1216" alt="查看键盘规则大图"></a>
+        </details>
+        <details name="tour">
+          <summary><svg><use href="#pen"/></svg>手绘轨迹</summary>
+          <p>在编辑器里画一笔，再选择动作和生效范围。同一个手势可以在不同 App 里执行不同操作。</p>
+          <dl><dt>右键向左下划</dt><dd>最小化窗口</dd><dt>画一个圆</dt><dd>打开备忘录</dd></dl>
+          <a href="assets/editor.webp"><img src="assets/editor.webp" width="956" height="1042" alt="查看鼠标手势编辑器大图"></a>
+        </details>
+      </div>
+    </section>
+    <div class="wrap support">
+      <section id="install">
+        <h2>安装指南</h2>
+        <ol>
+          <li><h3>下载并解压</h3><p>从 GitHub 下载最新版 ZIP，把 GestureKeys.app 拖入「应用程序」。</p></li>
+          <li><h3>开启权限</h3><p>在「通用」中为辅助功能和输入监控点「授权」，然后在系统设置里允许访问。</p></li>
+          <li><h3>添加第一条规则</h3><p>选一种输入方式，点击「添加规则」，设好触发方式和动作。保存后即可使用。</p></li>
+        </ol>
+      </section>
+      <section class="faq" id="faq">
+        <h2>常见问题</h2>
+        <div>
+        <details><summary>支持哪些 Mac？</summary><p>下载版适用于搭载 Apple 芯片、运行 macOS 13 或更新版本的 Mac。触控板手势面向 MacBook 内建触控板，键盘和鼠标功能可以独立使用。</p></details>
+        <details><summary>macOS 阻止打开怎么办？</summary><p>先确认安装包来自本项目的 GitHub Releases。确认信任后，在「系统设置 → 隐私与安全性」中找到 GestureKeys，点击「仍要打开」。</p></details>
+        <details><summary>手势会和系统操作冲突吗？</summary><p>系统占用的触控板手势会暂停。编辑器会提示冲突项，可以换个手势，或在「系统设置 → 触控板」里调整系统手势。</p></details>
+        <details><summary>如何更新旧版本？</summary><p>从 0.8.1 起可以在「关于」里检查更新。更早版本请先查看<a href="https://github.com/yinyu985/GestureKeys#安装">升级说明</a>，以便保留授权和规则。</p></details>
+        </div>
       </section>
     </div>
-    <section class="shell install" id="install">
-      <figure class="install-art">
-        <img src="assets/rules.webp" width="1700" height="880" loading="lazy" alt="GestureKeys 的触控板规则列表，展示多指滑动、双击和双指绘图示例。">
-        <figcaption>触控板规则示例 <span>·</span> 三指上滑关闭 Safari 标签页，双指画 V 开始听写</figcaption>
-      </figure>
-      <div>
-        <p class="edition">首次使用</p><h2>解压，拖入「应用程序」</h2>
-        <ol>
-          <li>解压下载的 ZIP，把 <code>GestureKeys.app</code> 拖进「应用程序」。</li>
-          <li>如果 macOS 拦截未公证的应用，确认下载来源后，可在「系统设置 → 隐私与安全性」点「仍要打开」，或仅对这个应用运行：</li>
-        </ol>
-        <pre><code>xattr -dr com.apple.quarantine /Applications/GestureKeys.app</code></pre>
-        <ol start="3"><li>打开 GestureKeys，在「通用」里授予辅助功能和输入监控权限。</li></ol>
-      </div>
-    </section>
   </main>
-  <footer class="shell footer"><span>GestureKeys</span><a href="https://github.com/yinyu985/GestureKeys">源代码</a><a href="https://github.com/yinyu985/GestureKeys/issues">反馈问题</a></footer>
-<script async src="https://www.googletagmanager.com/gtag/js?id=G-GFZ1ND2M0V"></script>
-<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','G-GFZ1ND2M0V');</script>
+  <dialog id="viewer" aria-label="规则截图">
+    <button type="button" aria-label="关闭大图" autofocus>×</button>
+    <img alt="">
+  </dialog>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="assets/mark.svg" alt="" width="32" height="32">GestureKeys</a>
+    <a href="https://github.com/yinyu985/GestureKeys">源代码</a>
+    <a href="https://github.com/yinyu985/GestureKeys/issues">反馈问题</a>
+    <a href="#top" class="top" aria-label="回到顶部"><svg><use href="#arrow"/></svg></a>
+  </footer>
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-GFZ1ND2M0V"></script>
+  <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','G-GFZ1ND2M0V');</script>
 </body>
 </html>

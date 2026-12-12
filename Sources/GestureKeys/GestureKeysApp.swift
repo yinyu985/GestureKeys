@@ -5,25 +5,15 @@ import Carbon
 import ServiceManagement
 
 enum Brand {
-    static let icon = (Bundle.main.object(forInfoDictionaryKey: "CFBundleIconFile") as? String)
-        .flatMap { Bundle.main.url(forResource: $0, withExtension: nil) }
-        .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage!
+    static let sidebarMark = NSImage(named: "GestureKeys.svg") ?? NSApp.applicationIconImage!
+    static let darkSidebarMark = NSImage(named: "GestureKeysDark.svg") ?? sidebarMark
 
-    static let statusIcon = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
-        let tile = NSBezierPath(roundedRect: CGRect(x: 1, y: 1, width: 16, height: 16), xRadius: 4, yRadius: 4)
-        NSColor.white.setFill(); tile.fill()
-        NSColor.black.setFill()
-        let pointer = NSBezierPath()
-        pointer.move(to: CGPoint(x: 6, y: 3.4))
-        for (x, y) in [(6.0, 11.1), (7.55, 9.65), (8.75, 12.15), (10.15, 11.55), (9.1, 9.25), (11.7, 9.25)] {
-            pointer.line(to: CGPoint(x: x, y: y))
-        }
-        pointer.close(); pointer.fill()
-        for (x, width) in [(3.8, 2.15), (6.7, 4.6), (12.05, 2.15)] {
-            NSBezierPath(roundedRect: CGRect(x: x, y: 13.5, width: width, height: 1.45), xRadius: 0.45, yRadius: 0.45).fill()
-        }
-        return true
-    }
+    static let statusIcon: NSImage = {
+        let image = sidebarMark.copy() as! NSImage
+        image.size = NSSize(width: 16, height: 16)
+        image.isTemplate = true
+        return image
+    }()
 }
 
 enum MainWindowLayout {
@@ -46,7 +36,7 @@ private struct GestureKeysCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            Button(L10n.text("检查更新…"), action: delegate.showUpdates).disabled(!model.updater.isSupported)
+            Button(L10n.text("检查更新"), action: delegate.showUpdates).disabled(!model.updater.isSupported)
         }
         CommandGroup(replacing: .appSettings) {}
         CommandGroup(replacing: .newItem) {
@@ -68,7 +58,7 @@ private struct MainWindowContent: View {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     private var statusItem: NSStatusItem?
     private var smokeActionRequested = false
@@ -101,9 +91,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func makeMainWindow() -> NSWindow {
-        let size = NSSize(width: MainWindowLayout.width, height: MainWindowLayout.height)
+        let content = NSRect(x: 0, y: 0, width: MainWindowLayout.width, height: MainWindowLayout.height)
+        let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
+        // Keep the full layout below the traffic lights while extending its backgrounds behind them.
+        let size = NSWindow.frameRect(forContentRect: content, styleMask: style).size
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
-                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+                              styleMask: style.union(.fullSizeContentView), backing: .buffered, defer: false)
         window.title = "GestureKeys"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -129,33 +122,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if location != .menuBar, let item = statusItem {
             NSStatusBar.system.removeStatusItem(item); statusItem = nil
         } else if location == .menuBar && statusItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+            let item = NSStatusBar.system.statusItem(withLength: 22)
             item.button?.image = Brand.statusIcon
-            let menu = NSMenu(); menu.delegate = self; item.menu = menu; statusItem = item
+            item.button?.target = self
+            item.button?.action = #selector(showWindow)
+            statusItem = item
             refreshStatusTooltip()
         }
     }
     @MainActor func refreshStatusTooltip() {
         statusItem?.button?.toolTip = L10n.text("GestureKeys — 键盘与鼠标规则")
     }
-    @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
-        let open = NSMenuItem(title: L10n.text("打开应用"), action: #selector(showWindow), keyEquivalent: "")
-        open.target = self; menu.addItem(open)
-        if model.updater.isSupported {
-            let title = model.updater.hasUpdate ? L10n.text("有新版本可用…") : L10n.text("检查更新…")
-            let updates = NSMenuItem(title: title, action: #selector(showUpdates), keyEquivalent: "")
-            updates.target = self; menu.addItem(updates)
-        }
-        let quit = NSMenuItem(title: L10n.text("退出应用"), action: #selector(quitApplication), keyEquivalent: "")
-        quit.target = self; menu.addItem(quit)
-    }
-    @MainActor @objc func showUpdates() {
+    @MainActor func showUpdates() {
         model.page = .about
         showWindow()
         model.updater.check()
     }
-    @MainActor @objc private func quitApplication() { NSApp.terminate(nil) }
     @MainActor @objc private func showWindow() {
         let window = mainWindow ?? makeMainWindow()
         mainWindow = window
@@ -359,10 +341,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if mode.contains("about") { model.page = .about }
         if mode == "delete-prompt", let rule = model.configuration.rules.first { model.confirmDelete(rule) }
         guard !window.styleMask.contains(.resizable), window.contentMinSize == window.contentMaxSize,
-              window.frame.width == MainWindowLayout.width, window.frame.height >= MainWindowLayout.height else {
+              window.contentView?.frame.size == window.frame.size,
+              window.contentLayoutRect.size == NSSize(width: MainWindowLayout.width, height: MainWindowLayout.height) else {
             fputs("SMOKE FAIL: main window mask=\(window.styleMask.rawValue) frame=\(window.frame) content=\(String(describing: window.contentView?.frame.size)) min=\(window.contentMinSize) max=\(window.contentMaxSize)\n", stderr); exit(1)
         }
-        print("PASS fixed main window")
+        print("PASS fixed main window with content extending behind the title bar")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.captureSmoke(window, mode: mode) }
     }
     @MainActor private func captureSmoke(_ window: NSWindow, mode: String) {
@@ -416,7 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard self.mainWindow === window, window.isVisible, !window.isMiniaturized else {
                     fputs("SMOKE FAIL: Dock reopen after minimize\n", stderr); exit(1)
                 }
-                self.verifyMenuAndHiddenLocations(window)
+                self.verifyStatusButton(window)
             }
         }
     }
@@ -455,17 +438,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         print("PASS both Controls record the same shortcut and one modifier chord")
     }
 
-    private func verifyMenuAndHiddenLocations(_ window: NSWindow) {
+    private func verifyStatusButton(_ window: NSWindow) {
         updateIconLocation(.menuBar)
-        guard let menu = statusItem?.menu, statusItem?.button?.image?.isTemplate == false, NSApp.activationPolicy() == .accessory else { fputs("SMOKE FAIL: menu-bar visibility\n", stderr); exit(1) }
-        menuNeedsUpdate(menu)
-        var expectedItems = [L10n.text("打开应用")]
-        if model.updater.isSupported { expectedItems.append(L10n.text("检查更新…")) }
-        expectedItems.append(L10n.text("退出应用"))
-        guard menu.items.map(\.title) == expectedItems else { fputs("SMOKE FAIL: menu actions\n", stderr); exit(1) }
+        guard let button = statusItem?.button, statusItem?.menu == nil,
+              button.image?.isTemplate == true, button.image?.size == NSSize(width: 16, height: 16),
+              NSApp.activationPolicy() == .accessory else { fputs("SMOKE FAIL: menu-bar button\n", stderr); exit(1) }
         window.close()
-        menu.performActionForItem(at: 0)
+        button.performClick(nil)
         guard mainWindow === window, window.isVisible else { fputs("SMOKE FAIL: menu bar reopen after close\n", stderr); exit(1) }
+        button.performClick(nil)
+        guard mainWindow === window, window.isVisible else { fputs("SMOKE FAIL: repeated status click\n", stderr); exit(1) }
+        window.miniaturize(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            guard window.isMiniaturized else { fputs("SMOKE FAIL: minimize in menu-bar mode\n", stderr); exit(1) }
+            button.performClick(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard self.mainWindow === window, window.isVisible, !window.isMiniaturized else {
+                    fputs("SMOKE FAIL: status click after minimize\n", stderr); exit(1)
+                }
+                print("PASS single status click opens and restores the same window without a menu")
+                self.verifyHiddenLocation(window)
+            }
+        }
+    }
+
+    private func verifyHiddenLocation(_ window: NSWindow) {
         updateIconLocation(.hidden)
         guard statusItem == nil, NSApp.activationPolicy() == .accessory else { fputs("SMOKE FAIL: hidden visibility\n", stderr); exit(1) }
         window.close()

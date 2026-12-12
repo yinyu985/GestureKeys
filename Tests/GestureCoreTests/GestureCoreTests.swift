@@ -630,16 +630,19 @@ final class GestureCoreTests {
             XCTAssertEqual(saved.trailStyle.effect, effect)
             XCTAssertEqual(saved.trailStyle.width, 5)
         }
-        styled.trailStyle.effect = .petals
-        styled.trailStyle.tint = TrailTint(0.9, 0.23, 0.5)
-        styled.trailStyle.effect = .dots
-        XCTAssertFalse(styled.trailStyle.tint == TrailTint(0.9, 0.23, 0.5))
+        let effects = TrailEffect.allCases.filter { $0 != .line }
+        let colors = effects.indices.map { TrailTint(Double($0) / Double(effects.count), 0.23, 0.5) }
+        for (effect, color) in zip(effects, colors) {
+            styled.trailStyle.effect = effect
+            styled.trailStyle.tint = color
+        }
         styled.trailStyle.effect = .line
         XCTAssertEqual(styled.trailStyle.tint, previous.tint)
-        let saved = try JSONDecoder().decode(Configuration.self, from: ConfigStorage.encode(styled))
-        styled = saved
-        styled.trailStyle.effect = .petals
-        XCTAssertEqual(styled.trailStyle.tint, TrailTint(0.9, 0.23, 0.5))
+        styled = try JSONDecoder().decode(Configuration.self, from: ConfigStorage.encode(styled))
+        for (effect, color) in zip(effects, colors) {
+            styled.trailStyle.effect = effect
+            XCTAssertEqual(styled.trailStyle.tint, color)
+        }
 
         var legacy = Configuration.defaults
         legacy.trailStyle.width = 12

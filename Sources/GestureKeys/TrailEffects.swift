@@ -38,9 +38,33 @@ private struct TrailTrack {
         detail = min(1, max(0.18, max(maxX - minX, maxY - minY) / 65))
     }
 
-    func samples(spacing: Double, limit: Int) -> [TrailSamplePoint] {
+    // Filter by distance, so sparse fast swipes and dense slow drags round the same way.
+    // Positive weights keep turns inside the original ink bounds. Pin both endpoints.
+    func smoothedPoints() -> [CGPoint] {
+        guard points.count > 2 else { return points }
+        let samples = samples(spacing: max(0.6, 2 * detail), limit: 4096)
+        let radius = 6
+        let weightSum = Double((radius + 1) * (radius + 1))
+        var result = [points[0]]
+        result.reserveCapacity(samples.count)
+        for i in 1..<(samples.count - 1) {
+            var x = 0.0, y = 0.0
+            for offset in -radius...radius {
+                let p = samples[min(samples.count - 1, max(0, i + offset))].point
+                let weight = Double(radius + 1 - abs(offset))
+                x += weight * p.x
+                y += weight * p.y
+            }
+            result.append(CGPoint(x: x / weightSum, y: y / weightSum))
+        }
+        result.append(points[points.count - 1])
+        return result
+    }
+
+    func samples(spacing: Double, limit: Int, maxDistance: Double = .infinity) -> [TrailSamplePoint] {
         guard points.count > 1 else { return [] }
         // Keep the sampling lattice anchored at the start as the gesture grows.
+        let length = min(self.length, maxDistance)
         let step = spacing * max(1, ceil(length / (spacing * Double(limit - 1))))
         var segment = 1
         let offsets = Array(stride(from: 0.0, to: length, by: step)) + [length]
@@ -52,6 +76,15 @@ private struct TrailTrack {
             return TrailSamplePoint(point: CGPoint(x: start.x + dx * fraction, y: start.y + dy * fraction),
                                     angle: atan2(dy, dx), distance: distance)
         }
+    }
+}
+
+private extension Array where Element == TrailSamplePoint {
+    // Averaging over a short arc shortens the normal at hairpins, keeping the edges together.
+    func normal(at index: Int, reach: Int) -> CGVector {
+        let a = self[Swift.max(0, index - reach)], b = self[Swift.min(count - 1, index + reach)]
+        let span = b.distance - a.distance
+        return CGVector(dx: (a.point.y - b.point.y) / span, dy: (b.point.x - a.point.x) / span)
     }
 }
 
@@ -99,8 +132,21 @@ enum TrailRenderer {
             minX = min(minX, point.x); maxX = max(maxX, point.x)
             minY = min(minY, point.y); maxY = max(maxY, point.y)
         }
-        let inset = style.effect == .line ? style.width / 2 + 2 : 50 * scale(for: style)
+        // Even at minimum width, drifting petals can travel well beyond the centerline.
+        let inset = style.effect == .line ? style.width / 2 + 2 : max(32, 50 * scale(for: style))
         return CGRect(x: minX - inset, y: minY - inset, width: maxX - minX + 2 * inset, height: maxY - minY + 2 * inset)
+    }
+
+    static func linePath(_ points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        let curve = TrailTrack(points).smoothedPoints()
+        guard let first = curve.first, let last = curve.last else { return path }
+        path.move(to: first)
+        for (a, b) in zip(curve, curve.dropFirst()) {
+            path.addQuadCurve(to: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), control: a)
+        }
+        path.addLine(to: last)
+        return path
     }
 
     static func draw(_ points: [CGPoint], style: TrailStyle, phase: Double, opacity: Double = 1, in context: CGContext) {
@@ -111,8 +157,7 @@ enum TrailRenderer {
         context.setLineCap(.round)
         context.setLineJoin(.round)
         if style.effect == .line {
-            let path = CGMutablePath()
-            path.addLines(between: points)
+            let path = linePath(points)
             context.setLineWidth(style.width)
             context.setStrokeColor(CGColor(gray: 0, alpha: 0.33))
             context.addPath(path)
@@ -138,6 +183,11 @@ enum TrailRenderer {
         case .squares: drawSquares(track, tint: tint, scale: particleSize, scatter: scatter, phase: phase, in: context)
         case .dots: drawDots(track, tint: tint, scale: particleSize, scatter: scatter, phase: phase, in: context)
         case .meteor: drawMeteor(track, tint: tint, scale: scale * (0.52 + 0.48 * track.detail), in: context)
+        case .ribbon: drawRibbon(track, tint: tint, scale: particleSize, phase: phase, in: context)
+        case .sparkles: drawSparkles(track, tint: tint, scale: particleSize, scatter: scatter, phase: phase, in: context)
+        case .fireflies: drawFireflies(track, tint: tint, scale: particleSize, scatter: scatter, phase: phase, in: context)
+        case .bubbles: drawBubbles(track, tint: tint, scale: particleSize, scatter: scatter, phase: phase, in: context)
+        case .lightning: drawLightning(track, tint: tint, scale: particleSize, phase: phase, in: context)
         }
     }
 
@@ -153,18 +203,18 @@ enum TrailRenderer {
         }
         guard !gradients.isEmpty else { return }
         var random = TrailRandom(seed: 77)
-        for sample in track.samples(spacing: 8.5, limit: 150) {
+        for sample in track.samples(spacing: 4.8, limit: 280) {
             let age = age(sample, on: track)
             let seed = random.unit()
-            let spread = (random.spread() * (6 + 7 * age) + sin(phase * 4 + seed * 12) * 2 * age) * scatter
+            let spread = (random.spread() * (9 + 8 * age) + sin(phase * 4 + seed * 12) * 2 * age) * scatter
             let position = sample.offset(along: random.spread() * 4 * scatter, across: spread)
-            let size = scale * (0.54 + random.unit() * 0.42) * (1 - 0.24 * age)
+            let size = scale * (0.43 + random.unit() * 0.53) * (1 - 0.24 * age)
             let spin = seed * 2 * .pi + (phase * 2.4 + age) * (seed - 0.5)
             context.saveGState()
             context.translateBy(x: position.x, y: position.y)
             context.rotate(by: spin)
             context.scaleBy(x: size * (0.76 + random.unit() * 0.26), y: size)
-            context.setAlpha((1 - 0.56 * age) * (0.65 + random.unit() * 0.35))
+            context.setAlpha((1 - 0.46 * age) * (0.65 + random.unit() * 0.35))
             context.addPath(petal)
             context.clip()
             context.drawLinearGradient(gradients[Int(seed * Double(gradients.count))],
@@ -179,16 +229,16 @@ enum TrailRenderer {
         let colors = [tint.color(), tint.color(lift: 0.22), tint.color(lift: 0.48)]
         let sizes = [1.6, 2.1, 2.6, 3.1, 3.8, 4.7, 5.6]
         let grid = max(0.75, 1.65 * scale)
-        for sample in track.samples(spacing: 3.8, limit: 240) {
+        for sample in track.samples(spacing: 2.1, limit: 480) {
             let age = age(sample, on: track)
             let seed = random.unit()
-            let drift = (random.spread() * (3.6 + 3 * age) + sin(phase * 3 + seed * 18) * age) * scatter
+            let drift = (random.spread() * (5.4 + 4 * age) + sin(phase * 3 + seed * 18) * age) * scatter
             let position = sample.offset(along: random.spread() * 2.1 * scatter, across: drift)
             let size = sizes[Int(random.unit() * Double(sizes.count))] * scale
             let square = CGRect(x: (position.x / grid).rounded() * grid - size / 2,
                                 y: (position.y / grid).rounded() * grid - size / 2, width: size, height: size)
             let color = colors[Int(seed * Double(colors.count))]
-            context.setAlpha((1 - 0.62 * age) * (0.52 + random.unit() * 0.48))
+            context.setAlpha((1 - 0.52 * age) * (0.52 + random.unit() * 0.48))
             if random.unit() < 0.18 && size >= 2.4 {
                 context.setStrokeColor(color)
                 context.setLineWidth(max(0.65, scale * 0.75))
@@ -203,9 +253,9 @@ enum TrailRenderer {
     private static func drawDots(_ track: TrailTrack, tint: TrailTint, scale: Double, scatter: Double, phase: Double, in context: CGContext) {
         var random = TrailRandom(seed: 4164)
         let colors = [tint.color(), tint.color(lift: 0.24), tint.color(lift: 0.62)]
-        for sample in track.samples(spacing: 2.9, limit: 154) {
+        for sample in track.samples(spacing: 2.9, limit: 220) {
             let age = age(sample, on: track)
-            for _ in 0..<7 {
+            for _ in 0..<9 {
                 let seed = random.unit()
                 let across = random.spread() * (5.6 + 2.6 * age) + sin(phase * 3 + seed * 18) * age
                 let position = sample.offset(along: random.spread() * 2.8 * scatter, across: across * scatter)
@@ -217,52 +267,253 @@ enum TrailRenderer {
         }
     }
 
-    static func meteorWidth(distance: Double, scale: Double) -> Double {
-        // A fixed minimum and a gradual falloff keep a long tail visible.
-        scale * (0.9 + 6.5 / pow(1 + distance / 170, 1.14))
+    private static func drawRibbon(_ track: TrailTrack, tint: TrailTint, scale: Double, phase: Double, in context: CGContext) {
+        let samples = TrailTrack(track.smoothedPoints()).samples(spacing: 2, limit: 1000)
+        guard let origin = samples.first?.point, let last = samples.last else { return }
+        // Vary the folds between strokes, but keep them stable as the tip moves.
+        var random = TrailRandom(seed: Double(origin.x).bitPattern &* 31 &+ Double(origin.y).bitPattern)
+        var start = -phase * 15
+        var front = true
+        var index = 0
+        var joint = origin
+        while index < samples.count {
+            let length = 25 + random.unit() * 58
+            let width = 3.2 + random.unit() * 6.2
+            let skew = random.unit() * 1.5 - 0.75
+            let end = start + length
+            var upper = [joint], lower = [joint]
+            while index < samples.count {
+                let sample = samples[index]
+                let normal = samples.normal(at: index, reach: 5)
+                let ramp = min(1, sample.distance / 19, (last.distance - sample.distance) / 19)
+                let taper = scale * ramp * (2 - ramp)
+                let bend = 3.8 * sin(sample.distance / 27 + phase * 1.4) + 2.3 * sin(sample.distance / 13 - phase)
+                let center = CGPoint(x: sample.point.x + normal.dx * bend * taper,
+                                     y: sample.point.y + normal.dy * bend * taper)
+                if sample.distance >= end {
+                    // Both faces meet at the same interpolated twist, even between samples.
+                    if index > 0 {
+                        let previous = samples[index - 1].distance
+                        let t = (end - previous) / (sample.distance - previous)
+                        joint = CGPoint(x: joint.x + (center.x - joint.x) * t, y: joint.y + (center.y - joint.y) * t)
+                        upper.append(joint)
+                        lower.append(joint)
+                    }
+                    break
+                }
+                let t = (sample.distance - start) / length
+                let amplitude = width * taper * sin(.pi * t) * (1 + skew * (2 * t - 1))
+                upper.append(CGPoint(x: center.x + normal.dx * amplitude, y: center.y + normal.dy * amplitude))
+                lower.append(CGPoint(x: center.x - normal.dx * amplitude, y: center.y - normal.dy * amplitude))
+                joint = center
+                index += 1
+            }
+            drawFold(upper, lower, front: front, skew: skew, tint: tint, scale: scale, in: context)
+            start = end
+            front.toggle()
+        }
+    }
+
+    private static func drawFold(_ upper: [CGPoint], _ lower: [CGPoint], front: Bool, skew: Double,
+                                 tint: TrailTint, scale: Double, in context: CGContext) {
+        guard upper.count > 1, let first = upper.first, let tip = upper.last else { return }
+        // A short closed gesture can fit entirely inside one fold.
+        let gradientEnd = first == tip ? upper[upper.count / 2] : tip
+        context.saveGState()
+        context.addLines(between: upper + lower.reversed())
+        context.clip()
+        let shade = tint.color(alpha: front ? 0.85 : 0.50)
+        let light = tint.color(lift: front ? 0.62 : 0.23, alpha: front ? 0.94 : 0.78)
+        if first != gradientEnd, let gradient = CGGradient(colorsSpace: colorSpace,
+                                                           colors: [shade, light, shade] as CFArray,
+                                                           locations: [0, 0.48 + 0.32 * skew, 1]) {
+            context.drawLinearGradient(gradient, start: first, end: gradientEnd,
+                                       options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+        context.restoreGState()
+        context.setStrokeColor(tint.color(lift: 0.76, alpha: 0.92))
+        context.setLineWidth(1.1 * scale)
+        context.addLines(between: front ? upper : lower)
+        context.strokePath()
+        context.setStrokeColor(tint.color())
+        context.setLineWidth(1.6 * scale)
+        context.addLines(between: front ? lower : upper)
+        context.strokePath()
+    }
+
+    private static let sparkle: CGPath = {
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 0, y: -1))
+        for tip in [CGPoint(x: 0.78, y: 0), CGPoint(x: 0, y: 1), CGPoint(x: -0.78, y: 0), CGPoint(x: 0, y: -1)] {
+            path.addQuadCurve(to: tip, control: .zero)
+        }
+        path.closeSubpath()
+        return path
+    }()
+
+    private static func drawSparkles(_ track: TrailTrack, tint: TrailTint, scale: Double, scatter: Double, phase: Double, in context: CGContext) {
+        let samples = track.samples(spacing: 8.2, limit: 340)
+        var random = TrailRandom(seed: 827)
+        let base = tint.color(), light = tint.color(lift: 0.83)
+        for sample in samples {
+            let age = age(sample, on: track)
+            let pulse = 0.82 + 0.18 * sin(phase * 6 + random.unit() * 2 * .pi)
+            let isTip = sample.distance == track.length
+            let position = sample.offset(across: isTip ? 0 : random.spread() * 10 * scatter)
+            // Let the trailing stars emerge behind the tip so they never stack up at the cursor.
+            let reveal = isTip ? 1 : min(1, max(0, (track.length - sample.distance - 6 * scale) / 9))
+            let radius = scale * (isTip ? 10 : (3.6 + 6.2 * random.unit()) * pulse * (1 - 0.3 * age))
+            context.setAlpha(reveal * (1 - 0.48 * age))
+            context.saveGState()
+            context.translateBy(x: position.x, y: position.y)
+            context.rotate(by: isTip ? 0 : random.spread() * 0.36)
+            context.scaleBy(x: radius, y: radius)
+            context.setFillColor(base)
+            context.addPath(sparkle)
+            context.fillPath()
+            context.scaleBy(x: 0.5, y: 0.5)
+            context.setFillColor(light)
+            context.addPath(sparkle)
+            context.fillPath()
+            context.restoreGState()
+
+            if isTip { break }
+            context.setFillColor(base)
+            for _ in 0..<2 {
+                let dot = sample.offset(along: random.spread() * 8 * scatter, across: random.spread() * 10 * scatter)
+                let r = scale * (0.55 + random.unit() * 0.95)
+                context.fillEllipse(in: CGRect(x: dot.x - r, y: dot.y - r, width: 2 * r, height: 2 * r))
+            }
+        }
+    }
+
+    private static func drawFireflies(_ track: TrailTrack, tint: TrailTint, scale: Double, scatter: Double, phase: Double, in context: CGContext) {
+        let edge = CGColor(red: tint.red * 0.76, green: tint.green * 0.82, blue: tint.blue * 0.62, alpha: 0.95)
+        guard let glow = CGGradient(colorsSpace: colorSpace, colors: [
+            tint.color(lift: 1), tint.color(lift: 0.88), tint.color(), edge,
+            tint.color(alpha: 0.34), tint.color(alpha: 0.08), tint.color(alpha: 0)
+        ] as CFArray, locations: [0, 0.09, 0.16, 0.21, 0.33, 0.62, 1]) else { return }
+        var random = TrailRandom(seed: 371)
+        for sample in track.samples(spacing: 6.5, limit: 200) {
+            let age = age(sample, on: track)
+            let tip = sample.distance == track.length
+            let clock = phase * (2.5 + random.unit() * 2) + random.unit() * 2 * .pi
+            let pulse = 0.73 + 0.27 * sin(clock)
+            let drift = random.spread() * (5 + 9 * age) + 4 * age * cos(clock)
+            let center = tip ? sample.point : sample.offset(along: random.spread() * 4 * scatter, across: drift * scatter)
+            let radius = scale * (tip ? 16 : (5 + random.unit() * 9) * (0.6 + 0.4 * pulse))
+            context.setAlpha(tip ? 1 : pulse * (1 - 0.24 * age))
+            context.drawRadialGradient(glow, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
+        }
+    }
+
+    private static func drawBubbles(_ track: TrailTrack, tint: TrailTint, scale: Double, scatter: Double, phase: Double, in context: CGContext) {
+        guard let film = CGGradient(colorsSpace: colorSpace, colors: [
+            tint.color(lift: 0.65, alpha: 0.34), tint.color(alpha: 0.06),
+            tint.color(alpha: 0.18), tint.color(lift: 0.30, alpha: 0.75)
+        ] as CFArray, locations: [0, 0.46, 0.80, 1]) else { return }
+        var random = TrailRandom(seed: 949)
+        let rim = tint.color(alpha: 0.83), shine = tint.color(lift: 0.94)
+        for sample in track.samples(spacing: 10, limit: 160) {
+            let age = age(sample, on: track)
+            let tip = sample.distance == track.length
+            let drift = random.spread() * (6 + 7 * age) + 3 * age * sin(phase * 2 + random.unit() * 2 * .pi)
+            var center = tip ? sample.point : sample.offset(along: random.spread() * 3 * scatter, across: drift * scatter)
+            center.y -= 7 * age * scatter
+            let radius = scale * (tip ? 6 : 2 + 6.7 * pow(random.unit(), 1.6))
+            let reveal = tip ? 1 : min(1, (track.length - sample.distance) / 10)
+            context.setAlpha(reveal * (1 - 0.36 * age))
+            context.drawRadialGradient(film, startCenter: center, startRadius: 0, endCenter: center, endRadius: radius, options: [])
+            context.setStrokeColor(rim)
+            context.setLineWidth(min(radius * 0.24, scale * 0.9))
+            context.strokeEllipse(in: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+            context.setStrokeColor(shine)
+            context.setLineWidth(radius * 0.21)
+            context.addArc(center: center, radius: radius * 0.69, startAngle: 3.54, endAngle: 4.32, clockwise: false)
+            context.strokePath()
+        }
+    }
+
+    private static func drawLightning(_ track: TrailTrack, tint: TrailTint, scale: Double, phase: Double, in context: CGContext) {
+        let bolt = CGMutablePath(), forks = CGMutablePath()
+        var random = TrailRandom(seed: 1307)
+        var nextFork = 21.0
+        // Anchor the forks along the stroke. Animate the bends without flashing the whole bolt.
+        for sample in track.samples(spacing: 4, limit: 520) {
+            let d = sample.distance
+            let taper = min(1, d / 10, (track.length - d) / 10)
+            let bend = 3.7 * sin(d / 11 + phase * 2) + 1.8 * sin(d / 5 - phase * 3)
+            let offset = (bend + random.spread() * 4.5) * taper * scale
+            let p = sample.offset(along: random.spread() * 2.5 * taper, across: offset)
+            if d == 0 { bolt.move(to: p) } else { bolt.addLine(to: p) }
+            if d >= nextFork {
+                nextFork = d + 20 + random.unit() * 42
+                let side = random.unit() < 0.5 ? -1.0 : 1.0
+                let size = (0.5 + random.unit() * 0.5) * taper * min(1, scale)
+                forks.move(to: p)
+                for (x, y) in [(6.0, 7.0), (4.0, 10.0), (13.0, 14.0), (19.0, 21.0)] {
+                    forks.addLine(to: sample.offset(along: (x + random.spread() * 3) * size,
+                                                     across: offset + side * (y + random.spread() * 3) * size))
+                }
+            }
+        }
+        func stroke(_ path: CGPath, width: Double, lift: Double, alpha: Double) {
+            context.setStrokeColor(tint.color(lift: lift, alpha: alpha))
+            context.setLineWidth(width * scale)
+            context.addPath(path)
+            context.strokePath()
+        }
+        context.setShadow(offset: .zero, blur: 5 * scale, color: tint.color())
+        stroke(forks, width: 1.9, lift: 0, alpha: 0.76)
+        stroke(bolt, width: 3.1, lift: 0.1, alpha: 0.95)
+        context.setShadow(offset: .zero, blur: 0, color: nil)
+        stroke(forks, width: 0.78, lift: 0.8, alpha: 0.88)
+        stroke(bolt, width: 1.25, lift: 0.94, alpha: 1)
     }
 
     private static func drawMeteor(_ track: TrailTrack, tint: TrailTint, scale: Double, in context: CGContext) {
-        let samples = track.samples(spacing: 2.6, limit: 600)
-        guard let tip = samples.last else { return }
-        let segments = zip(samples, samples.dropFirst()).map { a, b in
-            let distance = track.length - (a.distance + b.distance) / 2
-            let brightness = (0.40 + 0.60 / (1 + distance / 155)) * min(1, b.distance / 16)
-            return (start: a.point, end: b.point, width: meteorWidth(distance: distance, scale: scale), brightness: brightness)
+        // Measure from the head so the luminous wake stays short even on a long gesture.
+        let wake = TrailTrack(track.smoothedPoints().reversed())
+        let samples = wake.samples(spacing: 2, limit: 211, maxDistance: 420)
+        guard let tip = samples.first, let length = samples.last?.distance else { return }
+        // Draw continuous tapered shapes. Round the leading edge inside the glow.
+        let edges = samples.enumerated().map { index, sample in
+            let normal = samples.normal(at: index, reach: 2)
+            let fade = pow(1 - sample.distance / length, 1.3) / (1 + sample.distance / 95)
+            let radius = scale * fade * min(1, sqrt(sample.distance / (12 * scale)))
+            return (point: sample.point, dx: normal.dx * radius, dy: normal.dy * radius)
         }
-        // Draw the body in chronological order so a stroke crossing itself preserves its bright leading end.
-        let bands: [(width: Double, lift: Double, alpha: Double)] = [(2.7, 0, 0.12), (1.8, 0, 0.20), (1, 0.20, 0.82), (0.36, 0.72, 0.79)]
-        for band in bands {
-            context.setStrokeColor(tint.color(lift: band.lift))
-            for segment in segments {
-                context.setAlpha(band.alpha * segment.brightness)
-                context.setLineWidth(segment.width * band.width)
-                context.move(to: segment.start)
-                context.addLine(to: segment.end)
-                context.strokePath()
+        func streak(radius: Double, lift: Double, alpha: Double) {
+            let path = CGMutablePath()
+            path.move(to: tip.point)
+            for edge in edges {
+                path.addLine(to: CGPoint(x: edge.point.x + radius * edge.dx, y: edge.point.y + radius * edge.dy))
             }
+            for edge in edges.reversed() {
+                path.addLine(to: CGPoint(x: edge.point.x - radius * edge.dx, y: edge.point.y - radius * edge.dy))
+            }
+            context.setFillColor(tint.color(lift: lift, alpha: alpha))
+            context.addPath(path)
+            context.fillPath()
         }
+        for radius in stride(from: 16.0, through: 5, by: -1) {
+            streak(radius: radius, lift: 0, alpha: 0.018 + 0.10 * pow(1 - radius / 16, 2))
+        }
+        streak(radius: 4, lift: 0, alpha: 0.28)
+        streak(radius: 2.8, lift: 0.08, alpha: 0.76)
+        streak(radius: 1.65, lift: 0.62, alpha: 0.95)
+        streak(radius: 1, lift: 0.98, alpha: 1)
 
-        context.setAlpha(1)
         context.translateBy(x: tip.point.x, y: tip.point.y)
         context.rotate(by: tip.angle)
-        context.scaleBy(x: scale, y: scale)
-        let glow = CGGradient(colorsSpace: colorSpace,
-                              colors: [tint.color(lift: 0.55, alpha: 0.45), tint.color(alpha: 0.11), tint.color(alpha: 0)] as CFArray,
-                              locations: [0, 0.47, 1])
+        context.scaleBy(x: scale * 1.32, y: scale)
+        let glow = CGGradient(colorsSpace: colorSpace, colors: [
+            tint.color(lift: 1), tint.color(lift: 0.95), tint.color(lift: 0.38, alpha: 0.86),
+            tint.color(alpha: 0.32), tint.color(alpha: 0.08), tint.color(alpha: 0)
+        ] as CFArray, locations: [0, 0.13, 0.22, 0.4, 0.66, 1])
         if let glow {
-            context.drawRadialGradient(glow, startCenter: .zero, startRadius: 2, endCenter: .zero, endRadius: 16, options: [])
+            context.drawRadialGradient(glow, startCenter: .zero, startRadius: 0,
+                                       endCenter: CGPoint(x: 8, y: 0), endRadius: 23, options: [])
         }
-        let head = CGMutablePath()
-        head.move(to: CGPoint(x: -14, y: 0))
-        head.addCurve(to: CGPoint(x: 0.8, y: -4.7), control1: CGPoint(x: -9, y: -2.2), control2: CGPoint(x: -5, y: -4.8))
-        head.addCurve(to: CGPoint(x: 0.8, y: 4.7), control1: CGPoint(x: 6.4, y: -4.5), control2: CGPoint(x: 6.4, y: 4.5))
-        head.addCurve(to: CGPoint(x: -14, y: 0), control1: CGPoint(x: -5, y: 4.8), control2: CGPoint(x: -9, y: 2.2))
-        head.closeSubpath()
-        context.setFillColor(tint.color(lift: 0.70))
-        context.addPath(head)
-        context.fillPath()
-        context.setFillColor(tint.color(lift: 0.94))
-        context.fillEllipse(in: CGRect(x: -3.5, y: -2.9, width: 7.8, height: 5.8))
     }
 }

@@ -281,7 +281,7 @@ public struct Rule: Codable, Equatable, Identifiable, Sendable {
 }
 
 public enum TrailEffect: String, CaseIterable, Sendable {
-    case line, petals, squares, dots, meteor
+    case line, petals, squares, dots, meteor, ribbon, sparkles, fireflies, bubbles, lightning
 
     public var title: String {
         switch self {
@@ -290,6 +290,11 @@ public enum TrailEffect: String, CaseIterable, Sendable {
         case .squares: return L10n.text("方块")
         case .dots: return L10n.text("点点")
         case .meteor: return L10n.text("流星")
+        case .ribbon: return L10n.text("丝带")
+        case .sparkles: return L10n.text("星芒")
+        case .fireflies: return L10n.text("萤火")
+        case .bubbles: return L10n.text("水泡")
+        case .lightning: return L10n.text("闪电")
         }
     }
 }
@@ -325,6 +330,11 @@ public struct TrailStyle: Codable, Equatable, Sendable {
             case .squares: return TrailTint(0.64, 0.49, 0.93)
             case .dots: return TrailTint(0.26, 0.84, 0.75)
             case .meteor: return TrailTint(1, 0.54, 0.29)
+            case .ribbon: return TrailTint(0.12, 0.71, 0.95)
+            case .sparkles: return TrailTint(1, 0.69, 0.12)
+            case .fireflies: return TrailTint(0.59, 0.88, 0.12)
+            case .bubbles: return TrailTint(0.13, 0.69, 0.94)
+            case .lightning: return TrailTint(0.47, 0.34, 1)
             }
         }
         set {

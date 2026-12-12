@@ -19,18 +19,22 @@ enum Ink {
     private static func adaptive(_ light: NSColor, _ dark: NSColor) -> NSColor {
         NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light }
     }
-    static let nsBase = adaptive(rgb(0xF8FAFD), rgb(0x16181C))
+    static let nsBase = adaptive(rgb(0xF2F8FB), .black)
     static let base = Color(nsColor: nsBase)
-    static let sidebar = Color(nsColor: adaptive(rgb(0xEDF1F7), rgb(0x1C1F23)))
+    static let popup = Color(nsColor: adaptive(rgb(0xEFF8F9), .black))
     static let border = Color(nsColor: adaptive(rgb(0x20334E, 0.15), rgb(0xFFFFFF, 0.085)))
     static let surface = Color(nsColor: adaptive(rgb(0xFFFFFF, 0.86), rgb(0xFFFFFF, 0.035)))
-    static let rowHover = Color(nsColor: adaptive(rgb(0xEAF1FA), rgb(0xFFFFFF, 0.060)))
+    static let rowHover = Color(nsColor: adaptive(rgb(0xE2F6F5), rgb(0xFFFFFF, 0.060)))
     static let rowBorderHover = Color(nsColor: adaptive(rgb(0x20334E, 0.25), rgb(0xFFFFFF, 0.13)))
-    static let nsAccent = adaptive(rgb(0x285BB4), rgb(0x7AA7FF))
-    static let nsAccentText = adaptive(rgb(0x204F9F), rgb(0xA7C3FF))
+    static let nsAccent = rgb(0x0ABAB5)
+    static let nsAccentText = adaptive(rgb(0x006D6A), nsAccent)
     static let accent = Color(nsColor: nsAccent)
     static let accentText = Color(nsColor: nsAccentText)
-    static let primary = Color(nsColor: adaptive(rgb(0x192638), rgb(0xE6ECF8)))
+    static let nsPrimary = adaptive(rgb(0x192638), rgb(0xE6ECF8))
+    static let primary = Color(nsColor: nsPrimary)
+    static let nsControlBorder = adaptive(rgb(0x192638, 0.18), rgb(0xFFFFFF, 0.16))
+    static let controlBorder = Color(nsColor: nsControlBorder)
+    static let switchOff = Color(nsColor: adaptive(rgb(0x818793), rgb(0x696E78)))
     static let secondary = Color(nsColor: adaptive(rgb(0x4B5C73), rgb(0xA3ABB8)))
     static let muted = Color(nsColor: adaptive(rgb(0x5E6E84), rgb(0x8995AA)))
     static let nsDanger = adaptive(rgb(0xA82635), rgb(0xFF9999))
@@ -45,10 +49,34 @@ enum Ink {
     }
 }
 
+// Keep the saved value readable when the window loses focus.
+struct MiniSwitchStyle: ToggleStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: ToggleStyleConfiguration) -> some View {
+        Button { configuration.isOn.toggle() } label: {
+            Capsule()
+                .fill(configuration.isOn ? Ink.accent : Ink.switchOff)
+                .frame(width: 26, height: 15)
+                .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+                    Circle().fill(.white).frame(width: 11, height: 11).padding(2)
+                }
+                .opacity(isEnabled ? 1 : 0.45)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isOn)
+                .frame(height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityRepresentation {
+            Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch)
+        }
+    }
+}
+
 struct EditorInputReadout: NSViewRepresentable {
-    let style: TrailStyle
     func makeNSView(context: Context) -> EditorInputReadoutLabel { EditorInputReadoutLabel(frame: .zero) }
-    func updateNSView(_ label: EditorInputReadoutLabel, context: Context) { label.textColor = style.nsColor }
+    func updateNSView(_ label: EditorInputReadoutLabel, context: Context) { label.textColor = Ink.nsAccentText }
     static func dismantleNSView(_ label: EditorInputReadoutLabel, coordinator: ()) { label.stop() }
 }
 
@@ -140,16 +168,16 @@ final class RecorderButton: NSButton {
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
         let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
-        let color = capturing ? Ink.nsDanger : Ink.nsAccent
-        color.withAlphaComponent(capturing ? 0.20 : hovered ? 0.14 : 0.08).setFill(); box.fill()
-        color.withAlphaComponent(capturing ? 0.92 : 0.40).setStroke(); box.lineWidth = 1; box.stroke()
+        let color = capturing ? Ink.nsAccentText : Ink.nsPrimary
+        color.withAlphaComponent(capturing ? 0.12 : hovered ? 0.09 : 0.045).setFill(); box.fill()
+        (capturing ? Ink.nsAccent : Ink.nsControlBorder).setStroke(); box.lineWidth = capturing ? 1.5 : 1; box.stroke()
         let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [.font: font ?? NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
-            .foregroundColor: capturing ? Ink.nsDanger : Ink.nsAccentText, .paragraphStyle: paragraph]
+            .foregroundColor: color, .paragraphStyle: paragraph]
         let height = (title as NSString).size(withAttributes: attributes).height
         (title as NSString).draw(in: NSRect(x: 6, y: bounds.midY - height / 2, width: bounds.width - 12, height: height), withAttributes: attributes)
         if window?.firstResponder === self && window?.isKeyWindow == true {
-            color.setStroke(); box.lineWidth = 2; box.stroke()
+            Ink.nsAccent.setStroke(); box.lineWidth = 2; box.stroke()
         }
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -243,10 +271,7 @@ private struct StrokePreview {
                 inset -= length
             }
         }
-        let path = CGMutablePath()
-        path.move(to: start)
-        for point in visible.dropFirst() { path.addLine(to: CGPoint(x: point.x, y: point.y)) }
-        line = path
+        line = TrailRenderer.linePath(visible.map { CGPoint(x: $0.x, y: $0.y) })
 
         guard let arrowLength, visible.count > 1, let tip = visible.last else { arrow = nil; return }
         let previous = visible.dropLast().last(where: { $0.distance(to: tip) >= arrowLength * 0.75 }) ?? first
