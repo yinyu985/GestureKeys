@@ -130,7 +130,7 @@ final class AppUpdater: ObservableObject {
                     let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                     guard digest == expectedDigest else { throw UpdateError.invalidArchive }
                 }
-                let destination = FileManager.default.temporaryDirectory.appendingPathComponent("GestureKeys-update-\(UUID().uuidString).zip")
+                let destination = FileManager.default.temporaryDirectory.appendingPathComponent("GestureKeys-update-\(UUID().uuidString).dmg")
                 try FileManager.default.moveItem(at: file, to: destination)
                 archive = destination
                 state = .ready(release)

@@ -2,6 +2,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+version=0.8.5
+build_number=49
+if [[ "${RELEASE_TAG:-v$version}" != "v$version" ]]; then
+  echo "Release tag must match the app version: v$version" >&2
+  exit 1
+fi
+
 mode=local
 INSTALL_DIR="${GESTUREKEYS_INSTALL_DIR-/Applications}"
 if [[ "${1:-}" == --release || "${1:-}" == --self-signed ]]; then
@@ -47,15 +54,15 @@ designated_requirement() {
 }
 
 swift run GestureCoreChecks
-swift build -c release --product GestureKeys
-BIN="$(swift build -c release --show-bin-path)"
+swift build -c release --arch arm64 --product GestureKeys
+BIN="$(swift build -c release --arch arm64 --show-bin-path)"
 APP="$PWD/.build/bundle/GestureKeys.app"
 # Remove stale resources so a build without a private seed cannot retain one.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/GestureKeys" "$APP/Contents/MacOS/GestureKeys"
 /usr/libexec/PlistBuddy -c 'Clear dict' "$APP/Contents/Info.plist" >/dev/null 2>&1 || true
-python3 - "$APP/Contents/Info.plist" "$mode" <<'PY'
+python3 - "$APP/Contents/Info.plist" "$mode" "$version" "$build_number" <<'PY'
 import plistlib, sys
 with open(sys.argv[1], 'wb') as f:
     plistlib.dump({
@@ -64,8 +71,8 @@ with open(sys.argv[1], 'wb') as f:
         'CFBundleName': 'GestureKeys',
         'CFBundleDisplayName': 'GestureKeys',
         'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.8.4',
-        'CFBundleVersion': '48',
+        'CFBundleShortVersionString': sys.argv[3],
+        'CFBundleVersion': sys.argv[4],
         'GestureKeysUpdateChannel': sys.argv[2],
         'CFBundleDevelopmentRegion': 'zh-Hans',
         'CFBundleIconFile': 'GestureKeys.icns',
@@ -88,8 +95,8 @@ done
 cp Resources/GestureKeys.svg "$APP/Contents/Resources/GestureKeys.svg"
 sed 's/currentColor/#FFFFFF/g' Resources/GestureKeys.svg > "$APP/Contents/Resources/GestureKeysDark.svg"
 swift scripts/make_icon.swift "$APP/Contents/Resources/GestureKeys.icns"
-if [[ "$mode" != local && "$(lipo -archs "$APP/Contents/MacOS/GestureKeys")" != arm64 ]]; then
-  echo 'Distribution packaging expects an arm64 build. Run it on Apple Silicon.' >&2
+if [[ "$(lipo -archs "$APP/Contents/MacOS/GestureKeys")" != arm64 ]]; then
+  echo 'Expected an arm64 build. Run it on Apple Silicon.' >&2
   exit 1
 fi
 if [[ "$mode" == release ]]; then
@@ -130,13 +137,21 @@ if [[ "$mode" == self-signed ]]; then
   trap 'rm -rf "$staging"' EXIT
 fi
 if [[ "$mode" != local ]]; then
-  version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")
-  archive="GestureKeys-$version-arm64$suffix.zip"
+  archive="GestureKeys-$version-arm64$suffix.dmg"
   mkdir "$staging/payload"
   ditto "$APP" "$staging/payload/GestureKeys.app"
-  install -m 755 scripts/install.sh "$staging/payload/Install-GestureKeys.command"
-  ditto -c -k "$staging/payload" "$staging/$archive"
-  mv "$staging/$archive" "$PWD/dist/$archive"
+  ln -s /Applications "$staging/payload/Applications"
+  image="$staging/$archive"
+  hdiutil create -volname GestureKeys -srcfolder "$staging/payload" -format UDZO -fs HFS+ "$image"
+  if [[ "$mode" == release ]]; then
+    codesign --timestamp --sign "$GESTUREKEYS_SIGN_IDENTITY" "$image"
+    xcrun notarytool submit "$image" --keychain-profile "$GESTUREKEYS_NOTARY_PROFILE" --wait --timeout 30m
+    xcrun stapler staple "$image"
+    xcrun stapler validate "$image"
+  fi
+  hdiutil verify "$image"
+  (cd "$staging" && shasum -a 256 "$archive" > "$archive.sha256")
+  mv "$staging/$archive" "$staging/$archive.sha256" "$PWD/dist/"
   echo "Release: $PWD/dist/$archive"
   exit 0
 fi

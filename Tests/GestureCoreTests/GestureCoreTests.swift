@@ -82,10 +82,10 @@ final class GestureCoreTests {
     func testUpdateRelease() throws {
         let digest = String(repeating: "ac", count: 32)
         func release(tag: String = "v0.8.10", draft: Bool = false, prerelease: Bool = false,
-                     state: String = "uploaded", hash: String? = nil) throws -> Data {
+                     state: String = "uploaded", hash: String? = nil, name: String = "GestureKeys-0.8.10-arm64-self-signed.dmg") throws -> Data {
             try JSONSerialization.data(withJSONObject: [
                 "tag_name": tag, "draft": draft, "prerelease": prerelease,
-                "assets": [["name": "GestureKeys-0.8.10-arm64-self-signed.zip", "state": state,
+                "assets": [["name": name, "state": state,
                             "size": 1024, "digest": hash ?? "sha256:\(digest)"]]
             ])
         }
@@ -95,12 +95,13 @@ final class GestureCoreTests {
             XCTFail("Expected stable numeric upgrade")
         }
         XCTAssertEqual(update.version, "0.8.10")
-        XCTAssertEqual(update.downloadURL.absoluteString, "https://github.com/yinyu985/GestureKeys/releases/download/v0.8.10/GestureKeys-0.8.10-arm64-self-signed.zip")
+        XCTAssertEqual(update.downloadURL.absoluteString, "https://github.com/yinyu985/GestureKeys/releases/download/v0.8.10/GestureKeys-0.8.10-arm64-self-signed.dmg")
         XCTAssertEqual(update.size, 1024)
         XCTAssertEqual(update.sha256, digest)
         XCTAssertEqual(try UpdateRelease.check(latest, installed: "0.8.10", channel: .selfSigned), .current)
         XCTAssertEqual(try UpdateRelease.check(latest, installed: "0.9.0", channel: .selfSigned), .current)
         XCTAssertEqual(try UpdateRelease.check(latest, installed: "0.8.9", channel: .developerID), .unavailable("0.8.10"))
+        XCTAssertEqual(try UpdateRelease.check(release(name: "GestureKeys-0.8.10-arm64-self-signed.zip"), installed: "0.8.9", channel: .selfSigned), .unavailable("0.8.10"))
         XCTAssertEqual(try UpdateRelease.check(release(state: "new"), installed: "0.8.9", channel: .selfSigned), .unavailable("0.8.10"))
         XCTAssertThrowsError(try UpdateRelease.check(release(draft: true), installed: "0.8.9", channel: .selfSigned))
         XCTAssertThrowsError(try UpdateRelease.check(release(prerelease: true), installed: "0.8.9", channel: .selfSigned))

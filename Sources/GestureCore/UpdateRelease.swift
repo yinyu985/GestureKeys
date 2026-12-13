@@ -56,7 +56,7 @@ public struct UpdateRelease: Equatable {
         }
         guard current.lexicographicallyPrecedes(latest) else { return nil }
         let suffix = channel == .selfSigned ? "-self-signed" : ""
-        let name = "GestureKeys-\(version)-arm64\(suffix).zip"
+        let name = "GestureKeys-\(version)-arm64\(suffix).dmg"
         let url = latestPage.deletingLastPathComponent().appendingPathComponent("download")
             .appendingPathComponent(tag).appendingPathComponent(name)
         return (version, url)

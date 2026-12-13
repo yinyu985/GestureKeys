@@ -1,5 +1,5 @@
 #!/bin/bash
-# Also included beside GestureKeys.app in distribution ZIPs as Install-GestureKeys.command.
+# Embedded in the signed app for updates. Also used for local installations.
 set -euo pipefail
 update=false
 if [[ ${1:-} == --update ]]; then update=true; shift; fi
@@ -15,7 +15,7 @@ if "$update"; then
   current_version=$2
   next_version=$3
   staging=$(mktemp -d "$target_dir/.gesturekeys-install.XXXXXX")
-  incoming="$staging/unpacked/GestureKeys.app"
+  incoming="$staging/volume/GestureKeys.app"
 else
   [[ $# -le 2 ]] || { echo 'Usage: install.sh [--check] [--migrate-legacy] [new.app [installation directory]]' >&2; exit 2; }
   incoming=${1:-"$(dirname "$0")/GestureKeys.app"}
@@ -61,7 +61,11 @@ check_install() {
   fi
 }
 
+mounted=false
 cleanup() {
+  if "$mounted"; then
+    hdiutil detach "$staging/volume" -quiet || return 1
+  fi
   if [[ -e "$staging/previous.app" && ! -e "$installed" ]]; then mv "$staging/previous.app" "$installed" || return; fi
   rm -rf "$staging"
 }
@@ -84,11 +88,16 @@ finish() {
 
 if "$update"; then
   trap finish EXIT
-  # bsdtar rejects parent traversal and extraction through symlinks by default.
-  mkdir "$staging/unpacked"
-  /usr/bin/tar -xf - -C "$staging/unpacked" --no-same-owner --no-same-permissions GestureKeys.app
-  [[ -d "$incoming" && ! -L "$incoming" ]]
-  candidate=$incoming
+  # Read the checked download from the already-open descriptor, not a caller-supplied path.
+  cat > "$staging/update.dmg"
+  mkdir "$staging/volume"
+  hdiutil attach "$staging/update.dmg" -readonly -verify -nobrowse -noautoopen -mountpoint "$staging/volume" -quiet
+  mounted=true
+  [[ -d "$incoming" && ! -L "$incoming" ]] || exit 1
+  candidate="$staging/GestureKeys.app"
+  ditto "$incoming" "$candidate"
+  hdiutil detach "$staging/volume" -quiet
+  mounted=false
 else
   check_install "$incoming"
   if "$check_only"; then echo "Installation preflight passed: $installed"; exit 0; fi

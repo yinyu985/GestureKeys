@@ -1,50 +1,82 @@
 <h1 align="center">
-  <img src="site/assets/icon.png" width="80" alt=""><br>
+  <img src="site/assets/icon.png" width="76" alt=""><br>
   GestureKeys
 </h1>
 
-<p align="center">把自定义手势、鼠标按键或键盘快捷键映射到另一组快捷键，或直接执行 Mac 上的常用操作。</p>
+<p align="center">
+  <strong>把 Mac 快捷键画出来。</strong><br>
+  用鼠标或触控板画一个手势，就能关闭标签页、切换桌面、打开应用。<br>
+  同一个手势，还能在不同 App 里做不同的事。
+</p>
 
 <p align="center">
   <strong><a href="https://github.com/yinyu985/GestureKeys/releases/latest">下载 macOS 版</a></strong> ·
-  <a href="https://gesturekeys.pages.dev/">官网</a> ·
-  <a href="docs/GUIDE.md">使用指南</a>
+  <a href="https://github.com/yinyu985/GestureKeys/issues">反馈问题</a><br>
+  <a href="README.md">简体中文</a> / <a href="README.en.md">English</a>
 </p>
 
 <p align="center">
-  <a href="site/assets/mouse.webp"><img src="site/assets/mouse.webp" width="49%" alt="鼠标规则，右键向右上划发送 ⌘W"></a>
-  <a href="site/assets/rules.webp"><img src="site/assets/rules.webp" width="49%" alt="MacBook 触控板规则，多指滑动、双击和双指绘图"></a>
+  <img src="docs/images/gestures.webp" width="760" alt="手势演示，向右上划关闭标签页，画 V 退出应用，向左下划最小化窗口">
 </p>
 
-## 手势和快捷键怎么映射？
+## 装好就能用的 11 条规则
 
-在浏览器里误关了标签页？你可以把 `⌘⇧T` 绑定到鼠标侧键，单击就能恢复刚关闭的标签页。也可以把 `Control + T` 映射到 `⌘⇧T`，用更顺手的组合键完成同一件事。
+浏览网页时，按住右键往右上方一划，当前标签页就关了。想看所有窗口？往上一划，打开调度中心。平时单击右键，菜单照常弹出。
 
-如果你想最小化窗口、打开文件夹或开始听写，直接在动作列表里选就行，不用先查对应的快捷键。
-
-| 触发方式 | 映射到的快捷键或动作 |
+| 输入 | 动作 |
 | --- | --- |
-| 按住鼠标右键向右上划 ↗ | 发送 `⌘W`，关闭当前标签页 |
-| 按住鼠标右键向左下划 ↙ | 最小化当前窗口 |
-| 双击鼠标中键 | 打开「下载」文件夹 |
-| 在 MacBook 内建触控板上并拢两指画 V | 开始听写 |
-| 按 `Control + 3` | 跳到网页顶部 |
-| 按 `Control + T` | 发送 `⌘⇧T`，恢复刚关闭的标签页 |
+| 右键 ↗ | 关闭当前标签页或窗口，等同于 <kbd>⌘</kbd> <kbd>W</kbd> |
+| 右键画 V | 退出当前应用 |
+| 右键 ↑ | 打开调度中心 |
+| 右键 ← / → | 切到上一个或下一个桌面 |
+| 鼠标第 5 键 / 第 4 键 | 复制 / 粘贴 |
+| <kbd>Ctrl</kbd> + <kbd>1</kbd> / <kbd>2</kbd> | 网页后退 / 前进 |
+| <kbd>Ctrl</kbd> + <kbd>3</kbd> / <kbd>4</kbd> | 跳到页顶 / 页底 |
 
-## 按自己的习惯设置
+## 一个左划，三个用法
 
-- **手绘轨迹**　可以选直线、V、圆等预设，也可以在画板上画出自己的手势。右键只绑定手势时，单击仍能打开菜单。
-- **按 App 设置规则**　例如，右键左划默认切换到上一个桌面，单独给 Safari 设置为网页后退。离开 Safari，左划仍然切换桌面。
-- **显示手势轨迹**　鼠标和触控板共用 10 种轨迹样式，包括丝带、流星和萤火。每种样式都能单独设置颜色。
+右键左划默认切换桌面。给 Safari 和访达各加一条专属规则，同一个手势就有了三种用法。
+
+- 在 **Safari** 里左划，回到上一页。
+- 在 **访达** 里左划，打开「下载」文件夹。
+- 切回 **其他应用**，左划仍然切换桌面。
+
+规则跟着前台应用走，切换 App 时不需要手动换配置。
+
+## 画自己的手势，也能直接改键
+
+### 鼠标手势和按键
+
+可以用直线、圆、V 等预设，也可以在画板上画一笔，给它指定一个动作。比如画圈打开备忘录，双击中键打开「下载」文件夹，按侧键恢复刚关掉的标签页。
+
+鼠标和触控板都能显示笔迹。直线、丝带、流星、萤火等 **10 种轨迹**可以分别设置颜色。
+
+<p align="center">
+  <a href="site/assets/editor.webp"><img src="site/assets/editor.webp" width="394" alt="手势编辑器示例，绘制轨迹、选择动作和应用范围"></a>
+</p>
+
+### MacBook 触控板
+
+在内建触控板上并拢两指，可以像用笔一样画出形状。比如把双指画 V 设为开始听写，手指一抬就能说话。也可以给两到四指的滑动、双击分配动作。
+
+### 键盘快捷键
+
+总是记不住恢复标签页的组合键？可以让 <kbd>Ctrl</kbd> + <kbd>T</kbd> 在浏览器里发送 <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>T</kbd>。也可以让快捷键直接打开指定应用、网址、文件或文件夹。
+
+<p align="center">
+  <a href="site/assets/rules.webp"><img src="site/assets/rules.webp" width="48%" alt="触控板手势示例，滑动、双击和轨迹绘图"></a>
+  <a href="site/assets/keyboard.webp"><img src="site/assets/keyboard.webp" width="48%" alt="键盘快捷键映射示例"></a><br>
+  <em>触控板和键盘的自定义规则示例。</em>
+</p>
+
+规则保存在本机，可以导出备份，也支持从 BetterAndBetter 导入规则。
 
 ## 安装
 
-适用于搭载 Apple 芯片、运行 macOS 13 或更新版本的 Mac。
+适用于 **Apple 芯片 Mac，需 macOS 13 或更高版本**。
 
-1. 解压下载的 ZIP，把 `GestureKeys.app` 拖进「应用程序」并打开。
-2. 在「通用」里为「辅助功能」和「输入监控」分别点「授权」，按提示在系统设置中允许访问。
-3. 进入「键盘」「鼠标」或「触控板」，点「添加规则」，选好触发方式、动作和生效范围，保存即可。
+1. 在[最新版发布页](https://github.com/yinyu985/GestureKeys/releases/latest)下载 `GestureKeys-版本号-arm64-self-signed.dmg`。
+2. 双击打开 DMG，把 `GestureKeys.app` 拖到旁边的「应用程序」文件夹，再从「应用程序」中打开。
+3. 在 GestureKeys 的「通用」中，分别点击「辅助功能」和「输入监控」旁的「授权」，按提示在系统设置中启用这两项权限。
 
-在「关于」里可以检查更新。[旧版升级](docs/GUIDE.md#升级)和[常见问题](docs/GUIDE.md#常见问题)见使用指南。
-
-规则和诊断日志只保存在本机。
+当前自签名版本尚未经过 Apple 公证。如果 macOS 阻止打开，请先核实安装包来自项目发布页。确认信任后，在「系统设置 → 隐私与安全性」中找到 GestureKeys，点击「仍要打开」。
