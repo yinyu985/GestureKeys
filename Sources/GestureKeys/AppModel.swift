@@ -233,8 +233,8 @@ final class AppModel: ObservableObject {
         if needsMigration { saveNow() }
     }
     func setLanguage(_ language: AppLanguage) {
-        guard appLanguage != language else { return }
         language.save()
+        guard appLanguage != language else { return }
         appLanguage = language
     }
     var visibleRules: [Rule] {

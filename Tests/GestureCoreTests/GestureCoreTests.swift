@@ -55,7 +55,7 @@ struct CoreChecks {
             ("legacy dated backup migration", suite.testLegacyBackup),
             ("trail cap and icon location compatibility", suite.testPreferences),
             ("appearance compatibility and round trip", suite.testAppearance),
-            ("app language preference is independent of system languages", suite.testAppLanguage),
+            ("app language follows macOS until explicitly set", suite.testAppLanguage),
             ("update version ordering, signing channels and release validation", suite.testUpdateRelease),
             ("Space defaults, legacy actions and custom system shortcuts", suite.testSpaceShortcuts),
             ("single and double click scope", suite.testClickScopes),
@@ -114,16 +114,25 @@ final class GestureCoreTests {
     }
 
     func testAppLanguage() throws {
+        XCTAssertEqual(L10n.text("外观"), AppLanguage.load() == .english ? "Appearance" : "外观")
         let domain = "GestureKeys-Check-\(UUID().uuidString)"
         guard let defaults = UserDefaults(suiteName: domain) else { XCTFail("Cannot create test preferences") }
         defer { defaults.removePersistentDomain(forName: domain) }
-        defaults.set(["en-US"], forKey: "AppleLanguages")
-        XCTAssertEqual(AppLanguage.load(from: defaults), .simplifiedChinese)
+        let systemLanguages = defaults.stringArray(forKey: "AppleLanguages")
+        XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["en-US", "zh-Hans"]), .english)
+        XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["zh-Hans-CN", "en"]), .simplifiedChinese)
+        XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["zh-Hant-TW"]), .simplifiedChinese)
+        XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["fr-FR"]), .english)
+        XCTAssertEqual(AppLanguage.load(from: defaults, preferred: []), .english)
+        XCTAssertNil(defaults.string(forKey: "GestureKeysInterfaceLanguage"))
+        defaults.set("invalid", forKey: "GestureKeysInterfaceLanguage")
+        XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["en"]), .english)
         XCTAssertEqual(AppLanguage.allCases, [.simplifiedChinese, .english])
         for language in AppLanguage.allCases.reversed() {
             language.save(to: defaults)
-            XCTAssertEqual(AppLanguage.load(from: defaults), language)
-            XCTAssertEqual(defaults.stringArray(forKey: "AppleLanguages"), ["en-US"])
+            XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["en-US"]), language)
+            XCTAssertEqual(AppLanguage.load(from: defaults, preferred: ["zh-Hans-CN"]), language)
+            XCTAssertEqual(defaults.stringArray(forKey: "AppleLanguages"), systemLanguages)
         }
     }
     func testModifierOutputs() throws {
