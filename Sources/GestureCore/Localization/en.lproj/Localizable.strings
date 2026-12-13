@@ -4,6 +4,17 @@
 "%1$@ · 左起笔" = "%1$@ · Left";
 "%1$@ · 右起笔" = "%1$@ · Right";
 "1 条规则" = "1 rule";
+"双指间距上限 %1$@ mm" = "Max finger gap %1$@ mm";
+"双指间距说明与校准" = "Finger spacing and calibration";
+"建议先用「自动测量」。测量后会自动留出余量，通常无需手动调整。" = "Start with Auto Measure. It allows for small changes in finger spacing, so you usually won’t need to adjust the limit.";
+"绘图或使用双指滑动手势时，两指间距需始终在上限内。" = "Keep your fingers within the limit throughout a drawing or two-finger swipe.";
+"如果滚动时经常误触绘图，可调低 1 mm。如果两指并拢仍经常画不出来，可调高 1 mm。" = "If scrolling often triggers a drawing, lower the limit by 1 mm. If drawing often fails with your fingers together, raise it by 1 mm.";
+"点击「自动测量」，将两指自然并拢，轻放在触控板上，静止一秒后抬起。不要按下去。" = "Click Auto Measure. Rest two fingers together naturally on the trackpad. Hold still for a second, then lift without pressing down.";
+"等待双指轻触…" = "Waiting for two fingers…";
+"自动测量" = "Auto Measure";
+"测得 %1$@ mm，上限已设为 %2$@ mm。" = "Measured %1$@ mm. Limit set to %2$@ mm.";
+"未测到稳定间距，请重试。原设置已保留。" = "Couldn’t get a steady reading. Try again. Your setting is unchanged.";
+"恢复默认值" = "Restore Default";
 "GestureKeys — 键盘与鼠标规则" = "GestureKeys — Keyboard and mouse rules";
 "「%1$@」和「%2$@」使用相同触发方式。" = "“%1$@” and “%2$@” use the same trigger.";
 "「%1$@」执行失败：%2$@" = "“%1$@” failed: %2$@";

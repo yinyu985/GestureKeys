@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import GestureCore
+import TrackpadBridge
 import Carbon
 import ServiceManagement
 
@@ -164,10 +165,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.shutdown(); fflush(stdout); exit(0)
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
+    private func verifyTrackpadRecovery() {
+        let input = TrackpadInput()
+        var attempts = 0
+        func poll(_ now: Double, _ result: GKTrackpadStatus) {
+            input.start(now: now) { _ in attempts += 1; return result }
+        }
+        poll(0, GKNoDevice)
+        poll(0.5, GKReady)
+        guard attempts == 1, input.status == .noDevice else {
+            fputs("SMOKE FAIL: trackpad retry throttling\n", stderr); exit(1)
+        }
+        poll(2, GKStartFailed)
+        poll(3, GKReady)
+        guard attempts == 2, input.status != .listening else {
+            fputs("SMOKE FAIL: trackpad retry backoff\n", stderr); exit(1)
+        }
+        poll(4, GKReady)
+        poll(6, GKNoDevice)
+        guard attempts == 3, input.status == .listening else {
+            fputs("SMOKE FAIL: trackpad recovery and duplicate subscription\n", stderr); exit(1)
+        }
+        input.stop()
+        poll(7, GKNoDevice)
+        input.stop()
+        poll(7.1, GKUnsupported)
+        poll(60, GKReady)
+        guard attempts == 5, input.status == .unsupported else {
+            fputs("SMOKE FAIL: trackpad retry reset and unsupported API\n", stderr); exit(1)
+        }
+        print("PASS trackpad reconnects after wake and stops retrying when ready")
+    }
+    private func verifyTrackpadClick() {
+        let input = TrackpadInput()
+        input.allowDrawing = true
+        input.configureTrail(swipes: [], drawing: true)
+        var visible = false, strokes = 0
+        input.onTrail = { if case .points = $0 { visible = true } else { visible = false } }
+        input.onStroke = { _ in strokes += 1 }
+        func draw() {
+            for (i, point) in [(0.3, 0.3), (0.45, 0.7), (0.6, 0.3)].enumerated() {
+                let pair = [TrackpadContact(1, point.0 - 0.09, point.1), TrackpadContact(2, point.0 + 0.09, point.1)]
+                input.receive(pair, time: Double(i) * 0.05, pressed: false, aspectRatio: 1.48, pointer: .zero)
+            }
+        }
+        func lift() { input.receive([], time: 0.2, pressed: false, aspectRatio: 1.48, pointer: nil) }
+        draw()
+        guard visible else { fputs("SMOKE FAIL: two-finger trail before click\n", stderr); exit(1) }
+        input.rightButtonChanged(true)
+        input.rightButtonChanged(false)
+        guard !visible else { fputs("SMOKE FAIL: right button did not clear trail\n", stderr); exit(1) }
+        lift()
+        input.rightButtonChanged(true)
+        draw()
+        guard !visible else { fputs("SMOKE FAIL: second trail during right drag\n", stderr); exit(1) }
+        input.rightButtonChanged(false)
+        lift()
+        guard strokes == 0 else { fputs("SMOKE FAIL: click also dispatched a touch gesture\n", stderr); exit(1) }
+        draw()
+        lift()
+        guard strokes == 1 else { fputs("SMOKE FAIL: next light touch blocked\n", stderr); exit(1) }
+        print("PASS right drag cancels a touch until lift, next light stroke works")
+
+        var readings: [FingerGapCalibration?] = []
+        for trial in ["close", "wide", "moving", "press", "short", "cancel"] {
+            input.onFingerGapMeasured = { readings.append($0) }
+            for i in 0...10 {
+                let x = 0.3 + (trial == "moving" ? Double(i) / 100 : 0)
+                let gapMM = trial == "close" ? 19.0 : 24.0
+                let pair = [TrackpadContact(1, x, 0.4), TrackpadContact(2, x + gapMM / 120, 0.4)]
+                input.receive(pair, time: Double(i) * (trial == "short" ? 0.01 : 0.06),
+                              pressed: trial == "press" && i == 5, aspectRatio: 1.5, pointer: .zero)
+            }
+            if trial == "cancel" { input.onFingerGapMeasured = nil }
+            input.receive([], time: 0.8, pressed: false, aspectRatio: 1.5, pointer: nil)
+        }
+        guard readings.map({ $0?.measuredMM }) == [19, 24, nil, nil, nil],
+              readings.map({ $0?.limitMM }) == [22, 27, nil, nil, nil], strokes == 1, !visible else {
+            fputs("SMOKE FAIL: finger spacing calibration\n", stderr); exit(1)
+        }
+        print("PASS calibration sets 19 to 22 mm and 24 to 27 mm, rejects movement, press, short tap and cancellation")
+    }
     @MainActor private func smokeTest() {
         guard let window = mainWindow, let view = window.contentView else {
             fputs("SMOKE FAIL: no content window\n", stderr); exit(1)
         }
+        verifyTrackpadRecovery()
+        verifyTrackpadClick()
         do { print("PASS \(try EventEngine.runInputChecks()) input-state checks (no tap, no posted input)") }
         catch { fputs("SMOKE FAIL: \(error)\n", stderr); exit(1) }
         let systemArrow = Shortcut(123, 0x40000)

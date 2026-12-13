@@ -36,7 +36,7 @@ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static void *device;
 static GKFrameHandler receiver;
 static bool waitingForNewTouch;
-static double aspectRatio;
+static double aspectRatio, heightMM;
 
 static void loadAPI(void) {
     void *lib = dlopen("/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport", RTLD_LOCAL | RTLD_LAZY);
@@ -65,7 +65,7 @@ static void frame(void *source, RawContact *raw, int count, double timestamp, in
     pthread_mutex_lock(&mutex);
     if (source == device && receiver) {
         if (n == 0 || allNew) waitingForNewTouch = false;
-        if (!waitingForNewTouch) receiver(active, n, timestamp, aspectRatio);
+        if (!waitingForNewTouch) receiver(active, n, timestamp, aspectRatio, heightMM);
     }
     pthread_mutex_unlock(&mutex);
 }
@@ -87,6 +87,8 @@ GKTrackpadStatus GKStartTrackpad(GKFrameHandler handler) {
         ratio = (double)width / height;
     pthread_mutex_lock(&mutex);
     aspectRatio = ratio >= 0.8 && ratio <= 2.5 ? ratio : 1;
+    // Sensor surface dimensions are in hundredths of a millimetre.
+    heightMM = height >= 4000 && height <= 15000 ? height / 100.0 : 80;
     device = candidate;
     waitingForNewTouch = true;
     receiver = Block_copy(handler);
@@ -94,7 +96,7 @@ GKTrackpadStatus GKStartTrackpad(GKFrameHandler handler) {
     api.subscribe(candidate, frame);
     if (api.start(candidate, 0) == 0) return GKReady;
     GKStopTrackpad();
-    return GKUnsupported;
+    return GKStartFailed;
 }
 
 void GKStopTrackpad(void) {

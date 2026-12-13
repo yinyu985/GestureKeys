@@ -64,10 +64,14 @@ public enum TrackpadStroke: Equatable {
 
 /// One decision at final lift. A change of context or a physical click cancels the entire chord.
 public struct TrackpadSession {
-    private static let maximumDrawingFingerGap = 0.36
+    // Centre-to-centre distance, independent of the size of the trackpad.
+    public static let defaultFingerGapMM = 22
+    public static let fingerGapRangeMM = 16...27
+    private var maximumDrawingFingerGapMM = defaultFingerGapMM
     private var began: Double?
     private var epoch: UInt64 = 0
     private var surfaceAspect = 1.0
+    private var heightMM = 80.0
     private var cancelled = false
     private var lifting = false
     private var origins: [Int: StrokePoint] = [:]
@@ -78,7 +82,8 @@ public struct TrackpadSession {
     private var drawingEnabled = false
     private var onCanvas = false
     private var boundPairSwipes = Set<TrackpadGesture>()
-    private var closePair = false
+    private var checkingSwipeLead = false
+    public private(set) var committedToScroll = false
     private var pairOffset: StrokePoint?
     private var separationChangedAt: Double?
     private var path: [StrokePoint] = []
@@ -87,10 +92,15 @@ public struct TrackpadSession {
 
     public var isIdle: Bool { began == nil }
     public var isDrawingWithPair: Bool { pairOffset != nil && !cancelled }
-    public static func fingersAreClose(_ contacts: [TrackpadContact], aspectRatio: Double) -> Bool {
+    public static func fingersAreClose(_ contacts: [TrackpadContact], aspectRatio: Double, heightMM: Double = 80,
+                                       maximumGapMM: Int = defaultFingerGapMM) -> Bool {
         guard contacts.count == 2 else { return false }
         let a = contacts[0].point, b = contacts[1].point
-        return hypot((a.x - b.x) * aspectRatio, a.y - b.y) <= maximumDrawingFingerGap
+        let distanceMM = hypot((a.x - b.x) * aspectRatio, a.y - b.y) * heightMM
+        // GKContact uses normalized Float coordinates. An exact boundary can
+        // shift by one Float step when the two positions are rounded separately.
+        let coordinateErrorMM = Double(Float.ulpOfOne) * hypot(aspectRatio, 1) * heightMM
+        return distanceMM <= Double(maximumGapMM) + coordinateErrorMM
     }
     /// A reserved two-finger stroke that bends owns its scroll events even if
     /// the drawing is too short, incomplete or unrecognizable.
@@ -119,16 +129,22 @@ public struct TrackpadSession {
                                 allowDrawing: Bool, pressed: Bool = false, aspectRatio: Double = 1,
                                 doubleTapInterval: Double = 0.5, recordOnCanvas: Bool = false,
                                 twoFingerSwipes: Set<TrackpadGesture> = [],
-                                recordSwipeTrail: Bool = false) -> TrackpadStroke? {
+                                recordSwipeTrail: Bool = false, heightMM: Double = 80,
+                                maximumGapMM: Int = defaultFingerGapMM) -> TrackpadStroke? {
         lastDrawingRejection = nil
         if began == nil {
             guard !contacts.isEmpty else { return nil }
             began = time
             epoch = context
             surfaceAspect = (0.8...2.5).contains(aspectRatio) ? aspectRatio : 1
+            self.heightMM = heightMM
+            maximumDrawingFingerGapMM = maximumGapMM
             drawingEnabled = recordOnCanvas || allowDrawing
             onCanvas = recordOnCanvas
             boundPairSwipes = twoFingerSwipes
+            // A close pair may turn after any length of straight travel. Template
+            // matching happens at lift and must not decide whether to collect the path.
+            checkingSwipeLead = !drawingEnabled && !boundPairSwipes.isEmpty
         }
         let elapsed = time - began!
         if epoch != context || pressed || !(0...4).contains(elapsed) { cancelled = true }
@@ -142,7 +158,7 @@ public struct TrackpadSession {
                 }
                 if !cancelled, !bent, !onCanvas, pairOffset != nil, !boundPairSwipes.isEmpty,
                    let gesture = swipeDirection(), boundPairSwipes.contains(gesture) { return .swipe(gesture) }
-                guard drawingEnabled else { return nil }
+                guard drawingEnabled, !committedToScroll || pairRejection != nil else { return nil }
                 if cancelled { next.lastDrawingRejection = .cancelled }
                 else if let pairRejection { next.lastDrawingRejection = pairRejection }
                 else if !stayedStill { next.lastDrawingRejection = .straightOrSmall }
@@ -194,7 +210,7 @@ public struct TrackpadSession {
             }
         }
         if peak > 2 { pairOffset = nil }
-        if (drawingEnabled || !boundPairSwipes.isEmpty), !lifting, contacts.count == 2 {
+        if (drawingEnabled || !boundPairSwipes.isEmpty), peak == 2, contacts.count == 2 {
             updatePair(contacts, joining: joiningPair, time: time)
         }
         return nil
@@ -206,27 +222,47 @@ public struct TrackpadSession {
     }
 
     private mutating func updatePair(_ contacts: [TrackpadContact], joining: Bool, time: Double) {
+        guard joining || pairOffset != nil else { return }
+        // Calibration already includes the margin. One out-of-range frame
+        // ends eligibility until lift, even if the fingers come back together.
+        guard Self.fingersAreClose(contacts, aspectRatio: surfaceAspect, heightMM: heightMM,
+                                   maximumGapMM: maximumDrawingFingerGapMM) else {
+            pairRejection = joining ? .fingersTooFarApart : .fingersMovedApart
+            pairOffset = nil
+            committedToScroll = !shouldConsumePairScroll
+            return
+        }
+        guard !lifting else { return }
         // Device frame order may change. Measure the same finger-to-finger vector in physical units.
         let (a, b) = contacts[0].id < contacts[1].id ? (contacts[0].point, contacts[1].point) : (contacts[1].point, contacts[0].point)
         let offset = StrokePoint((b.x - a.x) * surfaceAspect, b.y - a.y)
-        let fingersClose = hypot(offset.x, offset.y) <= Self.maximumDrawingFingerGap
-        if joining {
-            closePair = fingersClose
-            path.removeAll(keepingCapacity: true)
-            if !fingersClose { pairRejection = .fingersTooFarApart }
-            else { pairOffset = offset }
-        }
-        guard closePair else { return }
-        // Keep the path for the scroll decision even if a pinch or finger slip
-        // makes this pair ineligible to execute a shortcut.
-        appendPoint(StrokePoint((a.x + b.x) * 50 * surfaceAspect, (a.y + b.y) * 50))
+        if joining { pairOffset = offset }
         guard let initial = pairOffset else { return }
         let tolerance = min(0.16, max(0.10, 0.75 * hypot(initial.x, initial.y)))
-        if initial.distance(to: offset) <= tolerance && hypot(offset.x, offset.y) <= Self.maximumDrawingFingerGap + 0.04 {
-            separationChangedAt = nil
-        } else if let since = separationChangedAt {
-            if time - since >= 0.055 { pairRejection = .fingersMovedApart; pairOffset = nil }
-        } else { separationChangedAt = time }
+        // Only tolerate brief changes of the relative vector within the limit.
+        if initial.distance(to: offset) > tolerance {
+            if let since = separationChangedAt {
+                if time - since >= 0.055 {
+                    pairRejection = .fingersMovedApart
+                    pairOffset = nil
+                    committedToScroll = !shouldConsumePairScroll
+                }
+            } else { separationChangedAt = time }
+            return
+        }
+        separationChangedAt = nil
+        let center = StrokePoint((a.x + b.x) * 50 * surfaceAspect, (a.y + b.y) * 50)
+        appendPoint(center)
+        guard checkingSwipeLead, let start = path.first,
+              start.distance(to: center) * heightMM / 100 >= 6 else { return }
+        // Swipe-only bindings can release an unbound vertical scroll before lift.
+        checkingSwipeLead = false
+        let dy = center.y - start.y
+        if abs(center.x - start.x) * 6 <= abs(dy),
+           !boundPairSwipes.contains(dy > 0 ? .twoDown : .twoUp), !shouldConsumePairScroll {
+            pairOffset = nil
+            committedToScroll = true
+        }
     }
 
     private func validDrawing(minimumReach: Double = 12) -> Bool {

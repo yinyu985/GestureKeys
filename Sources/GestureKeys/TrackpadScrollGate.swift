@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GestureCore
 
 /// The device callback can arrive before or after the first Quartz scroll event.
 /// The event tap must decide synchronously, so neither producer waits for the other.
@@ -10,6 +11,7 @@ final class TrackpadScrollGate: @unchecked Sendable {
 
     private let lock = NSLock()
     private var enabled = false
+    private var fingerGapMM = TrackpadSession.defaultFingerGapMM
     private var committedScrollID: Double?
     private var newestPair: Double = -.infinity
     private var lastNativeDelta = -Double.infinity
@@ -26,9 +28,15 @@ final class TrackpadScrollGate: @unchecked Sendable {
         self.replay = replay
     }
 
-    func configure(enabled: Bool) {
+    var maximumFingerGapMM: Int {
+        lock.lock(); defer { lock.unlock() }
+        return fingerGapMM
+    }
+
+    func configure(enabled: Bool, maximumGapMM: Int = TrackpadSession.defaultFingerGapMM) {
         lock.lock(); defer { lock.unlock() }
         self.enabled = enabled
+        fingerGapMM = maximumGapMM
         if !enabled { lastNativeDelta = -.infinity }
     }
 
@@ -64,9 +72,9 @@ final class TrackpadScrollGate: @unchecked Sendable {
 
     func beginScroll(_ id: Double) {
         lock.lock(); defer { lock.unlock() }
-        guard enabled, id > newestPair else { return }
+        guard enabled, id > newestPair || state == .holding(id) else { return }
+        if case .holding(let previous) = state, previous != id { pending.removeAll(keepingCapacity: true) }
         newestPair = id
-        if case .holding = state { pending.removeAll(keepingCapacity: true) }
         flush(to: .scrolling(id))
     }
 
@@ -153,7 +161,8 @@ final class TrackpadScrollGate: @unchecked Sendable {
             }
             state = .idle
         }
-        if begins, case .scrolling = state { state = .idle }
+        // A known wide pair can arrive before Quartz's mayBegin and began events.
+        // Keep passing this sequence through until the device reports lift.
         if state == .idle, enabled, momentum == 0,
            begins || ProcessInfo.processInfo.systemUptime - lastNativeDelta >= 0.2 {
             state = .awaitingContacts

@@ -44,6 +44,19 @@ struct PanelPage<Content: View>: View {
     }
 }
 
+private struct SettingsIcon: View {
+    let page: SettingsPage
+    let selected: Bool
+
+    var body: some View {
+        Image(systemName: page.icon)
+            .font(.system(size: 14))
+            .foregroundStyle(selected ? Ink.primary : Ink.secondary)
+            .frame(width: 19)
+            .accessibilityHidden(true)
+    }
+}
+
 struct ContentView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: AppModel
@@ -87,7 +100,7 @@ struct ContentView: View {
         let showUpdate = page == .about && updater.hasUpdate
         return Button { model.page = page } label: {
             HStack(spacing: 10) {
-                Image(systemName: page.icon).font(.system(size: 14)).frame(width: 19).accessibilityHidden(true)
+                SettingsIcon(page: page, selected: selected)
                 Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .regular)).lineLimit(1)
                 Spacer(minLength: 0)
             }.padding(.leading, 22).padding(.trailing, 12).frame(height: 32)
@@ -112,6 +125,9 @@ struct ContentView: View {
                 let count = rules.count
                 Text(count == 1 ? L10n.text("1 条规则") : L10n.text("%1$@ 条规则", "\(count)")).font(.system(size: 11)).foregroundStyle(Ink.secondary)
                 Spacer()
+                if model.page == .trackpad {
+                    FingerGapControl(model: model)
+                }
                 Button(action: model.addRule) { Label(L10n.text("添加规则"), systemImage: "plus") }.buttonStyle(QuietButton(prominent: true))
             }.padding(.bottom, 18)
             RuleColumns {
@@ -153,6 +169,82 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 22).padding(.vertical, 8).frame(minHeight: 32)
             .overlay(alignment: .top) { Rectangle().fill(Ink.border).frame(height: 1) }
+    }
+}
+
+private struct FingerGapControl: View {
+    @ObservedObject var model: AppModel
+    @State private var expanded = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Stepper(value: $model.fingerGapMM, in: TrackpadSession.fingerGapRangeMM) {
+                Text(L10n.text("双指间距上限 %1$@ mm", String(model.fingerGapMM)))
+                    .monospacedDigit().foregroundStyle(Ink.secondary)
+            }.fixedSize().font(.system(size: 12)).controlSize(.small)
+            Button { expanded.toggle() } label: {
+                SettingsIcon(page: .about, selected: expanded)
+                    .frame(width: 22, height: 24).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("双指间距说明与校准"))
+            .help(L10n.text("双指间距说明与校准"))
+            .popover(isPresented: $expanded, arrowEdge: .bottom) { FingerGapHelp(model: model) }
+        }
+    }
+}
+
+private struct FingerGapHelp: View {
+    @ObservedObject var model: AppModel
+    @State private var measuring = false
+    @State private var result: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(L10n.text("双指间距说明与校准")).font(.system(size: 13, weight: .semibold))
+            Text(L10n.text("建议先用「自动测量」。测量后会自动留出余量，通常无需手动调整。"))
+            Text(L10n.text("绘图或使用双指滑动手势时，两指间距需始终在上限内。"))
+            Text(L10n.text("如果滚动时经常误触绘图，可调低 1 mm。如果两指并拢仍经常画不出来，可调高 1 mm。"))
+            DividerLine()
+            Text(L10n.text("点击「自动测量」，将两指自然并拢，轻放在触控板上，静止一秒后抬起。不要按下去。"))
+            if let hint = model.padDeviceHint {
+                Text(hint).foregroundStyle(Ink.secondary)
+            } else if measuring {
+                Text(L10n.text("等待双指轻触…")).foregroundStyle(Ink.accentText)
+            } else if let result {
+                Text(result).foregroundStyle(Ink.accentText)
+            }
+            HStack {
+                if measuring {
+                    Button(L10n.text("取消"), action: cancel).buttonStyle(QuietButton())
+                } else {
+                    Button(L10n.text("自动测量")) {
+                        result = nil
+                        measuring = true
+                        model.measureFingerGap { calibration in
+                            measuring = false
+                            result = calibration.map {
+                                L10n.text("测得 %1$@ mm，上限已设为 %2$@ mm。", String($0.measuredMM), String($0.limitMM))
+                            } ?? L10n.text("未测到稳定间距，请重试。原设置已保留。")
+                        }
+                    }.buttonStyle(QuietButton(prominent: true)).disabled(model.padDeviceHint != nil)
+                    Spacer()
+                    Button(L10n.text("恢复默认值")) {
+                        model.fingerGapMM = TrackpadSession.defaultFingerGapMM
+                        result = nil
+                    }.buttonStyle(QuietButton())
+                }
+            }
+        }
+        .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+        .padding(10).popupSurface(width: 310)
+        .onDisappear(perform: cancel)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in cancel() }
+    }
+
+    private func cancel() {
+        model.cancelFingerGapMeasurement()
+        measuring = false
     }
 }
 

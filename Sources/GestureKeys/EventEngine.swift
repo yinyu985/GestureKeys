@@ -88,6 +88,8 @@ final class EventEngine: @unchecked Sendable {
     var onAction: ((Rule) -> Void)?
     var onActionError: ((Rule, ActionFailure) -> Void)?
     var onTrail: (([StrokePoint]?) -> Void)?
+    // Fired on the event tap thread before a right click can be swallowed for matching.
+    var onRightButton: ((Bool) -> Void)?
 
     @discardableResult
     func update(_ index: RuleIndex, showTrail: Bool, frontmost: String, suspended: Bool,
@@ -230,6 +232,7 @@ final class EventEngine: @unchecked Sendable {
         CFRunLoopRemoveSource(runLoop, source, .commonModes)
         CFMachPortInvalidate(port)
         discardUntilUp.removeAll()
+        onRightButton?(false)
         lock.lock(); tap = nil; loop = nil; thread = nil; lock.unlock()
         diagnostics.record("tap.stopped")
         status(false)
@@ -446,6 +449,7 @@ final class EventEngine: @unchecked Sendable {
     }
     private func handle(_ proxy: CGEventTapProxy?, _ type: CGEventType, _ event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            onRightButton?(false)
             trackpadScroll.invalidate()
             resolvePendingClick(replayOnly: true)
             releaseStroke("tap_flush", proxy: proxy)
@@ -457,6 +461,7 @@ final class EventEngine: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
         if event.getIntegerValueField(.eventSourceUserData) == Self.marker { return Unmanaged.passUnretained(event) }
+        if type == .rightMouseDown || type == .rightMouseUp { onRightButton?(type == .rightMouseDown) }
         if type == .scrollWheel { return trackpadScroll.suppress(event) ? nil : Unmanaged.passUnretained(event) }
         let (rules, showTrail, target, suspended, stopping) = snapshot()
         let app = target.app, button = Int(event.getIntegerValueField(.mouseEventButtonNumber))
@@ -612,11 +617,20 @@ final class EventEngine: @unchecked Sendable {
         _ = scrollGate.finish(3, consumeScroll: false)
         try require(restoredScroll == [6, 7, 9], "Short scroll is returned on lift")
         scrollGate.beginScroll(4)
-        try require(!scrollGate.suppress(wheel(5, phase: 2)) && !scrollGate.finish(4, consumeScroll: true), "A wide pair can scroll immediately and cannot draw")
+        try require(!scrollGate.suppress(wheel(0, phase: Int64(CGScrollPhase.mayBegin.rawValue))) &&
+                    !scrollGate.suppress(wheel(5, phase: 1)) && !scrollGate.suppress(wheel(5, phase: 2)) &&
+                    !scrollGate.finish(4, consumeScroll: true), "A wide pair can scroll immediately and cannot draw")
         scrollGate.begin(5)
         _ = scrollGate.suppress(wheel(10))
         scrollGate.invalidate()
         try require(restoredScroll == [6, 7, 9], "Old scroll does not replay into a new app")
+        scrollGate.begin(6)
+        _ = scrollGate.suppress(wheel(11, phase: 1))
+        _ = scrollGate.suppress(wheel(12))
+        scrollGate.beginScroll(6)
+        scrollGate.begin(6)
+        try require(restoredScroll == [6, 7, 9, 11, 12] && !scrollGate.suppress(wheel(13)) &&
+                    !scrollGate.finish(6, consumeScroll: true), "A vertical start releases deltas once before lift and cannot start drawing later")
         var swipe = Rule(kind: .trackpad, action: .closeTab)
         swipe.padGesture = .threeUp
         var drawingRule = Rule(kind: .trackpad, points: Shape.preset(.v), shapeName: "V", action: .dictation)
@@ -744,9 +758,12 @@ final class EventEngine: @unchecked Sendable {
 
         let diagonal = Rule(kind: .gesture, points: Shape.preset(.upRight), shapeName: "↗", action: .closeTab)
         let d = engine([diagonal])
+        var rightButtons: [Bool] = []
+        d.onRightButton = { rightButtons.append($0) }
         try require(mouse(d, .rightMouseDown, 0, 100), "手势按下")
         _ = mouse(d, .rightMouseDragged, 50, 50)
         try require(mouse(d, .rightMouseUp, 100, 0) && d.verificationActions == [diagonal.id], "斜线命中")
+        try require(rightButtons == [true, false], "Consumed right drag still tells the trackpad about down and up")
         replayed = 0
         let miss = engine([diagonal])
         _ = mouse(miss, .rightMouseDown, 100, 50); _ = mouse(miss, .rightMouseDragged, 50, 50)
@@ -836,9 +853,10 @@ final class EventEngine: @unchecked Sendable {
         try require(sent.isEmpty, "前台通知尚未到达时也不发送旧动作")
 
         let injected = engine([click])
+        injected.onRightButton = { rightButtons.append($0) }
         let marked = CGEvent(mouseEventSource: nil, mouseType: .rightMouseDown, mouseCursorPosition: .zero, mouseButton: .right)!
         marked.setIntegerValueField(.eventSourceUserData, value: Self.marker)
-        try require(injected.handle(nil, .rightMouseDown, marked) != nil && injected.stroke == nil, "回放事件不循环")
+        try require(injected.handle(nil, .rightMouseDown, marked) != nil && injected.stroke == nil && rightButtons == [true, false], "回放事件不循环")
 
         var double = Rule(kind: .click, action: .showDesktop); double.clickCount = 2
         let both = engine([click, double]); replayed = 0

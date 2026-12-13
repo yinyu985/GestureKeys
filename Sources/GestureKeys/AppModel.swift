@@ -88,6 +88,16 @@ final class AppModel: ObservableObject {
     private var sheetObservers: [NSObjectProtocol] = []
     private let engine = EventEngine()
     let pad = TrackpadInput()
+    private static let gapKey = "TrackpadMaximumFingerGapMM"
+    @Published var fingerGapMM: Int = {
+        let stored = UserDefaults.standard.integer(forKey: AppModel.gapKey)
+        return TrackpadSession.fingerGapRangeMM.contains(stored) ? stored : TrackpadSession.defaultFingerGapMM
+    }() {
+        didSet {
+            if !isSmokeTest { UserDefaults.standard.set(fingerGapMM, forKey: Self.gapKey) }
+            syncEngine()
+        }
+    }
     @Published private(set) var padStatus = TrackpadInput.Status.idle
     @Published private(set) var padPreferences = TrackpadPreferences.read()
     @Published private(set) var padPreview = ""
@@ -161,6 +171,9 @@ final class AppModel: ObservableObject {
             prompt = AppPrompt(title: L10n.text("无法读取配置"), detail: L10n.text("已保留原文件。可通过导入有效配置恢复。\n%1$@", "\(error.localizedDescription)"))
         }
         pad.scrollGate = engine.trackpadScroll
+        engine.onRightButton = { [weak self] down in
+            DispatchQueue.main.async { self?.pad.rightButtonChanged(down) }
+        }
         pad.onStroke = { [weak self] stroke in self?.handlePad(stroke) }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.didWakeNotification] {
@@ -241,9 +254,29 @@ final class AppModel: ObservableObject {
         if page == .trackpad { return RuleResolver.trackpadLibraryOrder(configuration.rules) }
         return RuleResolver.libraryOrder(configuration.rules, keyboard: page == .keyboard)
     }
+    func measureFingerGap(_ completion: @escaping (FingerGapCalibration?) -> Void) {
+        pad.onFingerGapMeasured = { [weak self] calibration in
+            guard let self else { return }
+            let result = NSApp.isActive ? calibration : nil
+            if let result { self.fingerGapMM = result.limitMM }
+            else { self.syncEngine() }
+            completion(result)
+        }
+        syncEngine()
+        if pad.status != .listening && !isSmokeTest {
+            cancelFingerGapMeasurement()
+            completion(nil)
+        }
+    }
+    func cancelFingerGapMeasurement() {
+        guard pad.onFingerGapMeasured != nil else { return }
+        pad.onFingerGapMeasured = nil
+        syncEngine()
+    }
     func routingReason(pid: pid_t) -> String {
         if pid <= 0 { return "no_foreground" }
         guard pid == ProcessInfo.processInfo.processIdentifier else { return "none" }
+        if pad.onFingerGapMeasured != nil { return "finger_gap_measurement" }
         if filePanelOpen { return "file_dialog" }
         if recordingShortcut { return "shortcut_capture" }
         if editor != nil { return "rule_editor" }
@@ -262,7 +295,7 @@ final class AppModel: ObservableObject {
         if context != loggedContext { loggedContext = context; diagnostics.record("input.context", context) }
         let update = engine.update(ruleIndex, showTrail: configuration.showTrail, frontmost: foreground, suspended: suspended, pid: pid)
         if update.contextChanged { trail.hide(); pad.invalidate() }
-        pad.allowDrawing = !suspended && !update.rules.padShapes.isEmpty
+        pad.allowDrawing = !suspended && update.rules.padShapes.contains(where: \.supportsTwoFingerDrawing)
         if suspended {
             if reason == "rule_editor", let preview = previewRule?.padGesture, TrackpadGesture.twoFingerSwipes.contains(preview) {
                 pad.twoFingerSwipes = [preview]
@@ -270,16 +303,15 @@ final class AppModel: ObservableObject {
         } else {
             pad.twoFingerSwipes = TrackpadGesture.twoFingerSwipes.intersection(update.rules.padSwipes.keys)
         }
-        let wantsPad = previewRule != nil || (running && ruleIndex.hasTrackpadRules)
+        let wantsPad = pad.onFingerGapMeasured != nil || previewRule != nil || (running && ruleIndex.hasTrackpadRules)
         if wantsPad && inputGranted && !sleeping && !isSmokeTest { pad.start() } else { pad.stop() }
         if padStatus != pad.status { padStatus = pad.status }
-        let canDraw = !suspended && update.rules.padShapes.contains(where: \.supportsTwoFingerDrawing)
-        let capturesPairs = !pad.twoFingerSwipes.isEmpty || canDraw
-        engine.trackpadScroll.configure(enabled: pad.status == .listening && running && capturesPairs)
+        let capturesPairs = !pad.twoFingerSwipes.isEmpty || pad.allowDrawing
+        engine.trackpadScroll.configure(enabled: pad.status == .listening && running && capturesPairs, maximumGapMM: fingerGapMM)
         if configuration.showTrail && running && !suspended && pad.status == .listening {
             let bindings = Set(update.rules.padSwipes.keys).union(update.rules.selectionSwipes.keys)
             let swipes = TrackpadGesture.chords.flatMap { $0.options.dropFirst() }
-            pad.configureTrail(swipes: Set(swipes.filter { bindings.contains($0) && canUsePadGesture($0) }), drawing: canDraw)
+            pad.configureTrail(swipes: Set(swipes.filter { bindings.contains($0) && canUsePadGesture($0) }), drawing: pad.allowDrawing)
         } else {
             pad.configureTrail(swipes: [], drawing: false)
         }

@@ -26,6 +26,8 @@ struct CoreChecks {
         let checks: [(String, () throws -> Void)] = [
             ("trackpad swipes, single finger rejection, cancellation and scoped bindings", suite.testTrackpad),
             ("close two-finger drawings and scrolling", suite.testTwoFingerDrawing),
+            ("physical finger spacing, scroll and vertical drawing leads", suite.testDrawingIntent),
+            ("finger gap limit applies to every frame until lift", suite.testFingerGapLimit),
             ("modifier normalization", suite.testModifiersDropDeviceBits),
             ("side-neutral outputs and migration of saved shortcuts", suite.testModifierOutputs),
             ("safe keyboard triggers", suite.testPlainTypingCannotBeRegistered),
@@ -813,6 +815,138 @@ final class GestureCoreTests {
 }
 
 extension GestureCoreTests {
+    func testDrawingIntent() {
+        func drawing(_ preset: ShapePreset, app: String = "") -> Rule {
+            var r = Rule(kind: .trackpad, points: Shape.preset(preset), shapeName: preset.rawValue, action: .copy, bundleID: app)
+            r.padGesture = .drawing
+            return r
+        }
+        let browser = RuleIndex([drawing(.v), drawing(.two)]).scoped(to: "test.browser")
+        XCTAssertTrue(browser.padShapes.contains(where: \.supportsTwoFingerDrawing))
+
+        for height in [80.44, 99.0] {
+            let aspect = 1.48
+            func contacts(_ gap: Double, _ x: Double, _ y: Double) -> [TrackpadContact] {
+                let radius = gap / (2 * height * aspect)
+                return [TrackpadContact(1, x - radius, y), TrackpadContact(2, x + radius, y)]
+            }
+            var s = TrackpadSession()
+            func move(_ gap: Double, _ x: Double, _ y: Double, _ t: Double,
+                      canvas: Bool = false, swipes: Set<TrackpadGesture> = [], drawingEnabled: Bool = true) {
+                XCTAssertNil(s.update(contacts(gap, x, y), time: t, context: 0, allowDrawing: drawingEnabled,
+                                      aspectRatio: aspect, recordOnCanvas: canvas, twoFingerSwipes: swipes,
+                                      heightMM: height))
+            }
+            func lift() -> TrackpadStroke? { s.update([], time: 1, context: 0, allowDrawing: true) }
+            let relaxedPair = contacts(21, 0.4, 0.3)
+            XCTAssertTrue(TrackpadSession.fingersAreClose(relaxedPair, aspectRatio: aspect, heightMM: height))
+            XCTAssertFalse(TrackpadSession.fingersAreClose(relaxedPair, aspectRatio: aspect, heightMM: height, maximumGapMM: 18))
+            XCTAssertTrue(TrackpadSession.fingersAreClose(contacts(25, 0.4, 0.3), aspectRatio: aspect, heightMM: height, maximumGapMM: 26))
+            for limit in [18, 22, 26] {
+                _ = s.update(relaxedPair, time: 0, context: 0, allowDrawing: true, aspectRatio: aspect,
+                             heightMM: height, maximumGapMM: limit)
+                move(21, 0.5, 0.6, 0.2)
+                move(21, 0.6, 0.3, 0.4)
+                XCTAssertEqual(lift() != nil, limit >= 21)
+            }
+            for gap in [22.5, 25.0, 28.0] {
+                XCTAssertFalse(TrackpadSession.fingersAreClose(contacts(gap, 0.4, 0.3), aspectRatio: aspect, heightMM: height))
+                for canvas in [false, true] {
+                    move(gap, 0.3, 0.3, 0, canvas: canvas)
+                    move(16, 0.4, 0.6, 0.2)
+                    move(16, 0.5, 0.3, 0.4)
+                    XCTAssertTrue(s.committedToScroll && s.drawingPoints.isEmpty && !s.shouldConsumePairScroll)
+                    XCTAssertTrue(s.trailPoints(swipes: [], allowDrawing: true).isEmpty)
+                    XCTAssertNil(lift())
+                }
+            }
+            // Keep the whole vertical lead even when only V and 2 are configured.
+            for (sign, side, shape) in [(1.0, -1.0, ShapePreset.downThenLeft), (1, 1, .l),
+                                        (-1, -1, .upThenLeft), (-1, 1, .upThenRight)] {
+                for limit in [25, 26] {
+                    let y = 0.5 - sign * 0.2
+                    let gap = Double(limit - 7)
+                    _ = s.update(contacts(gap, 0.5, y), time: 0, context: 0, allowDrawing: true,
+                                 aspectRatio: aspect, heightMM: height, maximumGapMM: limit)
+                    move(gap, 0.5, y + sign * 0.08, 0.1)
+                    move(gap, 0.5, y + sign * 0.4, 0.6)
+                    XCTAssertFalse(s.committedToScroll)
+                    XCTAssertTrue(s.trailPoints(swipes: [], allowDrawing: true).isEmpty)
+                    move(gap, 0.5 + side * 0.4 / aspect, y + sign * 0.4, 0.9)
+                    XCTAssertTrue(s.shouldConsumePairScroll)
+                    XCTAssertEqual(s.trailPoints(swipes: [], allowDrawing: true).count, 4)
+                    guard case .twoFingerDrawing(let path) = lift(), path.count == 4 else { XCTFail("Lost vertical lead") }
+                    XCTAssertEqual(Shape.recognize(path, templates: browser.padShapes).match, .noMatch)
+                    let corner = drawing(shape)
+                    guard case .matched(let id, _) = Shape.recognize(path, rules: [corner]), id == corner.id else {
+                        XCTFail("Wrong corner after vertical lead")
+                    }
+                }
+            }
+            move(18, 0.5, 0.2, 0, swipes: [.twoRight], drawingEnabled: false)
+            move(18, 0.5, 0.35, 0.1)
+            XCTAssertTrue(s.committedToScroll)
+            XCTAssertNil(lift())
+            move(18, 0.5, 0.2, 0, canvas: true, drawingEnabled: false)
+            move(18, 0.5, 0.6, 0.6)
+            move(18, 0.75, 0.6, 0.9)
+            guard case .twoFingerDrawing = lift() else { XCTFail("Lost canvas L") }
+            move(16, 0.3, 0.3, 0, swipes: [.twoDown])
+            move(16, 0.3, 0.6, 0.3)
+            XCTAssertEqual(lift(), .swipe(.twoDown))
+            move(16, 0.3, 0.3, 0)
+            move(16, 0.4, 0.6, 0.2)
+            move(16, 0.5, 0.3, 0.4)
+            XCTAssertTrue(s.shouldConsumePairScroll)
+            guard case .twoFingerDrawing = lift() else { XCTFail("Lost V") }
+            move(16, 0.3, 0.3, 0)
+            move(25, 0.3, 0.4, 0.1)
+            move(25, 0.3, 0.5, 0.2)
+            XCTAssertTrue(s.committedToScroll)
+            move(16, 0.6, 0.5, 0.4)
+            XCTAssertNil(lift())
+        }
+    }
+
+    func testFingerGapLimit() {
+        let width = 118.97, height = 80.44
+        var session = TrackpadSession()
+        func move(_ i: Int, _ gap: Double, limit: Int = 22, straight: Bool = false) {
+            let x = 0.35 + (straight ? 0 : Double(max(i - 5, 0)) * 0.06)
+            let y = 0.2 + Double(min(i, 5)) * 0.06
+            // Round each position independently, as in GKContact.
+            let radius = gap / (2 * width)
+            let contacts = [TrackpadContact(1, Double(Float(x - radius)), y),
+                            TrackpadContact(2, Double(Float(x + radius)), y)]
+            XCTAssertNil(session.update(contacts, time: Double(i) * 0.01, context: 0, allowDrawing: true,
+                                        aspectRatio: width / height, twoFingerSwipes: [.twoDown],
+                                        heightMM: height, maximumGapMM: limit))
+        }
+        func lift() -> TrackpadStroke? { session.update([], time: 0.2, context: 0, allowDrawing: true) }
+        for gap in [19.0, 20, 22, 22.01, 23, 24] {
+            for i in 0...10 { move(i, gap) }
+            XCTAssertEqual(lift() != nil, gap <= 22)
+        }
+        for breach in [0, 2, 8, 10] {
+            for i in 0...10 {
+                // Changing preferences during the stroke must not relax its limit.
+                move(i, i == breach ? 24 : 19, limit: i == 0 ? 22 : 26)
+                if i >= breach {
+                    XCTAssertFalse(session.isDrawingWithPair)
+                    XCTAssertTrue(session.drawingPoints.isEmpty)
+                    XCTAssertTrue(session.trailPoints(swipes: [.twoDown], allowDrawing: true).isEmpty)
+                    XCTAssertEqual(session.committedToScroll, breach <= 5)
+                }
+            }
+            XCTAssertNil(lift())
+            XCTAssertEqual(session.lastDrawingRejection, breach == 0 ? .fingersTooFarApart : .fingersMovedApart)
+        }
+        for i in 0...5 { move(i, i == 3 ? 24 : 19, straight: true) }
+        XCTAssertNil(lift())
+        for i in 0...5 { move(i, 24, limit: 24, straight: true) }
+        XCTAssertEqual(lift(), .swipe(.twoDown))
+    }
+
     func testTwoFingerDrawing() {
         let arc = Shape.preset(.c).map { StrokePoint(0.48 + $0.x / 450, 0.3 + $0.y / 320) }
         func replay(_ path: [StrokePoint], gap: Double = 0.13, change: Double = 0, click: Bool = false,
@@ -914,12 +1048,12 @@ extension GestureCoreTests {
         guard case .matched(let sevenID, _) = Shape.recognize(seven.points, rules: [c, seven]), sevenID == seven.id
         else { XCTFail("C tolerance must preserve the 7 binding") }
         // One finger has already begun to move when the second lands. A transient
-        // separation at the bend must not cancel an otherwise coherent pair.
+        // wobble within the gap limit must not cancel an otherwise coherent pair.
         var latePair = TrackpadSession()
         _ = latePair.update([TrackpadContact(3, 0.40, 0.29)], time: 0, context: 1, allowDrawing: true)
         _ = latePair.update([TrackpadContact(3, 0.49, 0.32)], time: 0.12, context: 1, allowDrawing: true)
         for (i, point) in arc.enumerated() {
-            let gap = i == 10 ? 0.30 : 0.12
+            let gap = i == 10 ? 0.26 : 0.12
             _ = latePair.update([TrackpadContact(3, point.x-gap/2, point.y), TrackpadContact(8, point.x+gap/2, point.y)],
                                 time: 0.27 + Double(i)*0.01, context: 1, allowDrawing: true, aspectRatio: 1.48)
         }

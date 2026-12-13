@@ -2,12 +2,58 @@ import AppKit
 import GestureCore
 import TrackpadBridge
 
+struct FingerGapCalibration {
+    let measuredMM: Int
+
+    var limitMM: Int {
+        let range = TrackpadSession.fingerGapRangeMM
+        return min(range.upperBound, max(range.lowerBound, measuredMM + 3))
+    }
+}
+
+/// One deliberate, stationary two-finger hold. Discard the samples on lift.
+private struct FingerGapMeasurement {
+    private var start: (time: Double, a: TrackpadContact, b: TrackpadContact)?
+    private var samples: [Double] = []
+    private var invalid = false
+    private var lastPairTime: Double?
+
+    mutating func sample(_ contacts: [TrackpadContact], time: Double, aspect: Double, height: Double, pressed: Bool) {
+        if contacts.count < 2 && start == nil { return }
+        if pressed || contacts.count > 2 { invalid = true }
+        guard contacts.count == 2, !invalid else { return }
+        let (a, b) = contacts[0].id < contacts[1].id ? (contacts[0], contacts[1]) : (contacts[1], contacts[0])
+        func mm(_ p: TrackpadContact, _ q: TrackpadContact) -> Double {
+            hypot((p.point.x - q.point.x) * aspect, p.point.y - q.point.y) * height
+        }
+        let gap = mm(a, b)
+        guard (9...28).contains(gap) else { invalid = true; return }
+        if let start {
+            guard start.a.id == a.id, start.b.id == b.id, mm(a, start.a) <= 3, mm(b, start.b) <= 3 else {
+                invalid = true
+                return
+            }
+        } else { start = (time, a, b) }
+        lastPairTime = time
+        if samples.count < 128 { samples.append(gap) }
+    }
+
+    var attempted: Bool { start != nil || invalid }
+    var calibration: FingerGapCalibration? {
+        guard !invalid, let start, let lastPairTime, lastPairTime - start.time >= 0.4, samples.count >= 5 else { return nil }
+        let median = samples.sorted()[samples.count / 2]
+        return FingerGapCalibration(measuredMM: Int(median.rounded()))
+    }
+}
+
 /// Main-thread lifecycle and recognition. Device callbacks copy their short-lived frame before returning.
 @MainActor
 final class TrackpadInput {
     enum Status { case idle, listening, noDevice, unsupported }
     enum TrailUpdate { case points([StrokePoint]), finished, cancelled }
     private(set) var status = Status.idle
+    private var retryAt: TimeInterval?
+    private var retryDelay: TimeInterval = 1
     private var generation = 0
     private var session = TrackpadSession()
     private var epoch: UInt64 = 0
@@ -15,9 +61,15 @@ final class TrackpadInput {
     var hasActiveTouch: Bool { !session.isIdle }
     var scrollGate: TrackpadScrollGate?
     private var contactID: Double?
+    private var rightButtonDown = false
+    private var mouseOwnsTouch = false
     var allowDrawing = false
     var twoFingerSwipes = Set<TrackpadGesture>()
     var onStroke: ((TrackpadStroke) -> Void)?
+    private var measurement = FingerGapMeasurement()
+    var onFingerGapMeasured: ((FingerGapCalibration?) -> Void)? {
+        didSet { measurement = FingerGapMeasurement() }
+    }
     var onTrail: ((TrailUpdate) -> Void)?
     private var trailSwipes = Set<TrackpadGesture>()
     private var showsDrawingTrail = false
@@ -29,6 +81,16 @@ final class TrackpadInput {
     private weak var recordingCanvas: StrokeCanvasView?
     func isRecording(on canvas: StrokeCanvasView) -> Bool { recordingCanvas === canvas }
     private var rejectionTimes: [TrackpadSession.DrawingRejection: TimeInterval] = [:]
+
+    // A consumed right down may never appear in combinedSessionState. Keep the
+    // entire contact sequence cancelled even if up arrives before the last frame.
+    func rightButtonChanged(_ down: Bool) {
+        rightButtonDown = down
+        guard down else { return }
+        if !session.isIdle { mouseOwnsTouch = true }
+        recordingCanvas?.clearTrackpadInk()
+        endTrail(.cancelled)
+    }
 
     func invalidate(newDevice: Bool = false) {
         scrollGate?.invalidate(newDevice: newDevice)
@@ -47,22 +109,31 @@ final class TrackpadInput {
         endTrail(.cancelled)
     }
 
-    func start() {
-        guard status == .idle else { return }
+    func start(now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+               connect: (@escaping GKFrameHandler) -> GKTrackpadStatus = GKStartTrackpad) {
+        // Wake can precede the built-in device. AppModel's regular permission refresh
+        // calls start again while input is wanted, including without a foreground change.
+        guard status == .idle || retryAt.map({ now >= $0 }) == true else { return }
+        generation += 1
         let token = generation
         // The C bridge serializes callbacks. Sample the pointer at touchdown, before the
         // main queue can see a later pointer position inside the canvas.
         var deviceContactID: Double?
+        var gapAtTouchdown = TrackpadSession.defaultFingerGapMM
         var previousCount = 0
         let scroll = scrollGate
-        let result = GKStartTrackpad { [weak self] buffer, count, time, aspectRatio in
+        let result = connect { [weak self] buffer, count, time, aspectRatio, heightMM in
             let touches = UnsafeBufferPointer(start: buffer, count: Int(count)).map {
                 TrackpadContact(Int($0.id), Double($0.x), Double($0.y))
             }
             let touchdownPointer = count > 0 && deviceContactID == nil ? NSEvent.mouseLocation : nil
-            if deviceContactID == nil, count > 0 { deviceContactID = time }
+            if deviceContactID == nil, count > 0 {
+                deviceContactID = time
+                gapAtTouchdown = scroll?.maximumFingerGapMM ?? TrackpadSession.defaultFingerGapMM
+            }
+            let gap = gapAtTouchdown
             if let id = deviceContactID, previousCount < 2, count == 2 {
-                if TrackpadSession.fingersAreClose(touches, aspectRatio: aspectRatio) { scroll?.begin(id) }
+                if TrackpadSession.fingersAreClose(touches, aspectRatio: aspectRatio, heightMM: heightMM, maximumGapMM: gap) { scroll?.begin(id) }
                 else { scroll?.beginScroll(id) }
             }
             previousCount = Int(count)
@@ -70,26 +141,44 @@ final class TrackpadInput {
             let arrived = ProcessInfo.processInfo.systemUptime
             let pressed = CGEventSource.buttonState(.combinedSessionState, button: .left)
                 || CGEventSource.buttonState(.combinedSessionState, button: .right)
+                || CGEventSource.buttonState(.hidSystemState, button: .right)
             DispatchQueue.main.async {
                 guard let self, self.generation == token, self.status == .listening else { return }
                 let stale = arrived < self.changedAt || ProcessInfo.processInfo.systemUptime - arrived > 0.3
-                self.receive(touches, time: time, pressed: pressed || stale, aspectRatio: aspectRatio, pointer: touchdownPointer)
+                self.receive(touches, time: time, pressed: pressed || stale, aspectRatio: aspectRatio, pointer: touchdownPointer,
+                             heightMM: heightMM, maximumGapMM: gap)
             }
         }
+        let previous = status
         switch result {
         case GKReady: status = .listening
         case GKNoDevice: status = .noDevice
         default: status = .unsupported
         }
-        diagnostics.record("trackpad.source", ["status": String(describing: status)])
+        if result == GKNoDevice || result == GKStartFailed {
+            retryAt = now + retryDelay
+            retryDelay = min(30, retryDelay * 2)
+        } else {
+            retryAt = nil
+        }
+        if status != previous {
+            diagnostics.record("trackpad.source", ["status": String(describing: status)])
+        }
     }
 
-    func receive(_ touches: [TrackpadContact], time: Double, pressed: Bool, aspectRatio: Double, pointer: NSPoint?) {
+    func receive(_ touches: [TrackpadContact], time: Double, pressed: Bool, aspectRatio: Double, pointer: NSPoint?,
+                 heightMM: Double = 80, maximumGapMM: Int = TrackpadSession.defaultFingerGapMM) {
         if session.isIdle, !touches.isEmpty {
             contactID = time
             trailPointer = pointer
         }
+        if rightButtonDown { mouseOwnsTouch = true }
+        let measuring = onFingerGapMeasured != nil
+        if measuring && !touches.isEmpty {
+            measurement.sample(touches, time: time, aspect: aspectRatio, height: heightMM, pressed: pressed || mouseOwnsTouch)
+        }
         let wasPair = session.isDrawingWithPair
+        let wasScrolling = session.committedToScroll
         let curvedPair = touches.isEmpty && session.shouldConsumePairScroll
         if session.isIdle, (1...2).contains(touches.count), let pointer, let canvas = editorCanvas {
             let inside = canvas.canStartTrackpadDrawing(at: pointer)
@@ -98,16 +187,19 @@ final class TrackpadInput {
         }
         let canvas = recordingCanvas
         let stroke = session.update(touches, time: time, context: epoch, allowDrawing: allowDrawing,
-                                    pressed: pressed, aspectRatio: aspectRatio, doubleTapInterval: NSEvent.doubleClickInterval,
+                                    pressed: pressed || mouseOwnsTouch || measuring, aspectRatio: aspectRatio, doubleTapInterval: NSEvent.doubleClickInterval,
                                     recordOnCanvas: canvas != nil, twoFingerSwipes: twoFingerSwipes,
-                                    recordSwipeTrail: canvas == nil && !trailSwipes.isEmpty)
+                                    recordSwipeTrail: canvas == nil && !trailSwipes.isEmpty,
+                                    heightMM: heightMM, maximumGapMM: maximumGapMM)
         let boundSwipe = stroke?.discreteGesture.map { twoFingerSwipes.contains($0) } ?? false
         var deliverStroke = true
         if let id = contactID {
-            if session.isDrawingWithPair && !wasPair, canvas == nil {
+            if session.committedToScroll && !wasScrolling, canvas == nil {
+                scrollGate?.beginScroll(id)
+            } else if session.isDrawingWithPair && !wasPair, canvas == nil {
                 scrollGate?.begin(id)
             } else if touches.isEmpty || touches.count > 2 {
-                deliverStroke = scrollGate?.finish(id, consumeScroll: canvas != nil || (allowDrawing && curvedPair) || boundSwipe) ?? true
+                deliverStroke = scrollGate?.finish(id, consumeScroll: mouseOwnsTouch || canvas != nil || (allowDrawing && curvedPair) || boundSwipe) ?? true
             }
         }
         if let canvas {
@@ -126,11 +218,18 @@ final class TrackpadInput {
             }
         }
         if touches.isEmpty {
+            let rejected = mouseOwnsTouch || pressed
+            mouseOwnsTouch = false
             canvas?.noteScrollOrigin(onCanvas: true)
             recordingCanvas = nil
             contactID = nil
             trailPointer = nil
             if trailProjection != nil { endTrail(deliverStroke && stroke != nil ? .finished : .cancelled) }
+            if let completion = onFingerGapMeasured, measurement.attempted {
+                let calibration = rejected ? nil : measurement.calibration
+                onFingerGapMeasured = nil
+                completion(calibration)
+            }
         } else if canvas == nil, let trailPointer, showsDrawingTrail || !trailSwipes.isEmpty {
             let canDraw = !session.isDrawingWithPair || contactID.map { scrollGate?.holdsScroll(for: $0) ?? true } == true
             let points = canDraw ? session.trailPoints(swipes: trailSwipes, allowDrawing: showsDrawingTrail) : []
@@ -173,8 +272,11 @@ final class TrackpadInput {
     func stop() {
         guard status != .idle else { return }
         generation += 1
-        GKStopTrackpad()
+        if status == .listening { GKStopTrackpad() }
+        retryAt = nil
+        retryDelay = 1
         status = .idle
+        mouseOwnsTouch = false
         session = TrackpadSession()
         invalidate(newDevice: true)
     }
