@@ -39,7 +39,7 @@ function showResult() {
   const button = buttons[current];
   result.querySelector('strong').textContent = button
     ? button.querySelector('span').firstChild.textContent
-    : '再试试画 V';
+    : (document.documentElement.lang.toLowerCase().startsWith('zh') ? '再试试画 V' : 'Try drawing a V again');
   result.querySelectorAll('kbd').forEach(key => key.remove());
   if (button) {
     for (const key of button.querySelectorAll('kbd')) result.append(key.cloneNode(true));

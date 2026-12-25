@@ -74,6 +74,8 @@ nav { gap: 34px; position: absolute; left: 50%; transform: translateX(-50%); whi
 nav,.guide,.repo,footer { color: #d5e6ee; font-size: 14px; font-weight: 500 }
 .repo { gap: 8px; font-size: 15px }
 .repo svg:last-child { width: 15px }
+
+.lang { color: inherit; white-space: nowrap; }
 .hero {
   display: grid;
   grid-template-columns: 40% 55%;
@@ -294,9 +296,14 @@ footer .brand { margin-right: auto; font-size: 19px; color: var(--white) }
   .samples small { display: none }
   .shortcut { margin-left: 0; font-size: 11px }
 }
+
+@media (min-width: 801px) {
+  html[lang="en"] h1 { font-size: clamp(52px, 4.5vw, 68px); }
+}
 @media(max-width:800px) {
-  header { height: 64px }
-  nav { display: none }
+  header { height: 64px; gap: 14px }
+  nav { display: flex; position: static; transform: none; margin-left: auto; gap: 0 }
+  nav a:not(.lang) { display: none }
   .hero { display: block; text-align: center; padding: 36px 0 20px }
   .intro { padding: 0 }
   h1 { font-size: clamp(44px,8.6vw,64px) }
