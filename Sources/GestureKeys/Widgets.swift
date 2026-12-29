@@ -481,39 +481,47 @@ final class StrokeCanvasView: NSView {
 }
 
 @MainActor
-final class TrailOverlay {
-    private var panel: NSPanel?
-    private var drawing: TrailView?
+final class TrailOverlay: NSObject {
+    private var panels: [TrailPanel] = []
     private var fadeTimer: Timer?
     private var startedAt: TimeInterval?
 
+    override init() {
+        super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(resetScreens(_:)),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
+    }
+
+    @objc private func resetScreens(_ notification: Notification) {
+        hide()
+        panels.removeAll()
+    }
+
     func update(_ points: [StrokePoint], style: TrailStyle) {
         guard points.count > 1 else { return }
-        guard let main = NSScreen.screens.first else { return }
-        let frame = NSScreen.screens.reduce(main.frame) { $0.union($1.frame) }
-        if panel == nil {
-            let p = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            p.backgroundColor = .clear; p.isOpaque = false; p.hasShadow = false
-            p.sharingType = .none
-            p.ignoresMouseEvents = true; p.level = .statusBar
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-            let view = TrailView(frame: NSRect(origin: .zero, size: frame.size)); p.contentView = view
-            panel = p; drawing = view
+        if panels.isEmpty {
+            // With separate Spaces, macOS clips a spanning window to a single display.
+            let screens = NSScreen.screens
+            guard let primary = screens.first else { return }
+            panels = screens.map { TrailPanel(frame: $0.frame, primaryTop: primary.frame.maxY) }
         }
-        if panel?.frame != frame { panel?.setFrame(frame, display: false) }
         let now = ProcessInfo.processInfo.systemUptime
         if fadeTimer != nil || startedAt == nil { startedAt = now }
         fadeTimer?.invalidate()
         fadeTimer = nil
         let phase = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : now - (startedAt ?? now)
-        let local = points.map { CGPoint(x: $0.x - frame.minX, y: $0.y - main.frame.maxY + frame.maxY) }
-        drawing?.update(local, style: style, phase: phase)
-        if panel?.isVisible == false { panel?.orderFrontRegardless() }
+        let path = points.map { CGPoint(x: $0.x, y: $0.y) }
+        let ink = TrailRenderer.bounds(path, style: style)
+        for panel in panels {
+            guard panel.drawing.bounds.intersects(ink) else { panel.hideTrail(); continue }
+            panel.drawing.update(path, ink: ink, style: style, phase: phase)
+            if !panel.isVisible { panel.orderFrontRegardless() }
+        }
     }
 
     func finish() {
-        guard let drawing, panel?.isVisible == true, fadeTimer == nil else { return }
-        guard drawing.style.effect != .line, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { hide(); return }
+        guard fadeTimer == nil, let panel = panels.first(where: \.isVisible) else { return }
+        guard panel.drawing.style.effect != .line, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { hide(); return }
         let began = ProcessInfo.processInfo.systemUptime
         let duration = 0.22
         let timer = Timer(timeInterval: 1 / 30.0, repeats: true) { [weak self] timer in
@@ -521,7 +529,9 @@ final class TrailOverlay {
                 guard let self, self.fadeTimer === timer else { return }
                 let elapsed = ProcessInfo.processInfo.systemUptime - began
                 if elapsed >= duration { self.hide(); return }
-                self.drawing?.fade(opacity: 1 - elapsed / duration, elapsed: elapsed)
+                for panel in self.panels where panel.isVisible {
+                    panel.drawing.fade(opacity: 1 - elapsed / duration, elapsed: elapsed)
+                }
             }
         }
         fadeTimer = timer
@@ -532,8 +542,28 @@ final class TrailOverlay {
         fadeTimer?.invalidate()
         fadeTimer = nil
         startedAt = nil
-        if let drawing { drawing.update([], style: drawing.style, phase: 0) }
-        if panel?.isVisible == true { panel?.orderOut(nil) }
+        for panel in panels { panel.hideTrail() }
+    }
+}
+
+private final class TrailPanel: NSPanel {
+    let drawing = TrailView()
+
+    init(frame: NSRect, primaryTop: CGFloat) {
+        super.init(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        backgroundColor = .clear; isOpaque = false; hasShadow = false
+        sharingType = .none
+        ignoresMouseEvents = true; level = .statusBar
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        contentView = drawing
+        // The flipped views share CGEvent coordinates, so even seeded effects join at the seam.
+        drawing.setBoundsOrigin(NSPoint(x: frame.minX, y: primaryTop - frame.maxY))
+    }
+
+    func hideTrail() {
+        guard isVisible else { return }
+        drawing.update([], ink: .null, style: drawing.style, phase: 0)
+        orderOut(nil)
     }
 }
 
@@ -547,14 +577,14 @@ final class TrailView: NSView {
 
     override var isFlipped: Bool { true }
 
-    func update(_ points: [CGPoint], style: TrailStyle, phase: Double) {
+    func update(_ points: [CGPoint], ink: CGRect, style: TrailStyle, phase: Double) {
         let oldBounds = inkBounds
         self.points = points
         self.style = style
         self.phase = phase
         fadeElapsed = 0
         opacity = 1
-        inkBounds = TrailRenderer.bounds(points, style: style)
+        inkBounds = ink.intersection(bounds)
         let dirty = oldBounds.union(inkBounds)
         if !dirty.isNull { setNeedsDisplay(dirty) }
     }

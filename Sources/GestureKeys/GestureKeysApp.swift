@@ -70,6 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let loginMarker = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
             || event?.attributeDescriptor(forKeyword: keyAELaunchedAsLogInItem) != nil
         let mode = ProcessInfo.processInfo.environment["GESTUREKEYS_SMOKE_TEST"]
+        if mode == "trail-screens" {
+            verifyTrailScreens()
+            model.shutdown(); fflush(stdout); exit(0)
+        }
         let backgroundLaunch = mode.map { $0 == "login-background" }
             ?? (loginMarker || (event == nil && SMAppService.mainApp.status == .enabled))
         diagnostics.record("app.presentation", ["background": String(backgroundLaunch)])
@@ -165,6 +169,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.shutdown(); fflush(stdout); exit(0)
     }
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
+    private func verifyTrailScreens() {
+        let overlay = TrailOverlay()
+        let screens = NSScreen.screens
+        func visible() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && $0.contentView is TrailView } }
+        var path: [StrokePoint] = []
+        for screen in screens {
+            guard let id = screen.deviceDescription[.init("NSScreenNumber")] as? CGDirectDisplayID else {
+                fputs("SMOKE FAIL: missing display ID\n", stderr); exit(1)
+            }
+            let rect = CGDisplayBounds(id)
+            let stroke = [StrokePoint(rect.midX - 10, rect.midY), StrokePoint(rect.midX + 10, rect.midY)]
+            overlay.update(stroke, style: TrailStyle())
+            let windows = visible()
+            guard windows.count == 1, let panel = windows.first, panel.screen == screen,
+                  panel.frame == screen.frame, panel.contentView?.bounds == rect, panel.ignoresMouseEvents else {
+                fputs("SMOKE FAIL: trail placement on display \(id)\n", stderr); exit(1)
+            }
+            path += stroke
+        }
+        overlay.update(path, style: TrailStyle())
+        guard !screens.isEmpty, visible().count == screens.count else {
+            fputs("SMOKE FAIL: cross-display trail\n", stderr); exit(1)
+        }
+        overlay.finish()
+        guard visible().isEmpty else { fputs("SMOKE FAIL: trail cleanup\n", stderr); exit(1) }
+        print("PASS trail placement, crossing and cleanup on \(screens.count) display(s)")
+    }
     private func verifyTrackpadRecovery() {
         let input = TrackpadInput()
         var attempts = 0
